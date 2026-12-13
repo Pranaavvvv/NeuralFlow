@@ -335,19 +335,29 @@ async def stream(websocket: WebSocket, session_id: str):
     key = telemetry.stream_key(session_id)
     last_id = "0-0"  # replay everything already emitted, then tail
     finished = False
+    close_code = 1000
     try:
         while not finished:
             batches = await r.xread({key: last_id}, block=1000, count=200)
             for _, entries in batches or []:
                 for entry_id, fields in entries:
-                    last_id = entry_id
-                    await websocket.send_text(fields["data"])
-                    event = json.loads(fields["data"])
+                    last_id = _text(entry_id)
+                    payload = _text(fields.get("data", fields.get(b"data")))
+                    await websocket.send_text(payload)
+                    event = json.loads(payload)
                     finished |= event.get("type") == "phase" and event.get("content") in TERMINAL_PHASES
-        await websocket.close()
     except WebSocketDisconnect:
-        pass
+        return
     except Exception as e:
+        close_code = 1011  # never leave the client hanging on a server-side error
         telemetry.logger.warning(f"WebSocket stream for {session_id} ended: {e}")
     finally:
         await r.aclose()
+    try:
+        await websocket.close(code=close_code)
+    except RuntimeError:
+        pass  # already closed by the client
+
+
+def _text(v) -> str:
+    return v.decode() if isinstance(v, bytes) else v
