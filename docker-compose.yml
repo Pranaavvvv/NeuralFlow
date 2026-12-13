@@ -1,0 +1,42 @@
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redis-data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+
+  api:
+    build: .
+    env_file: [{ path: backend/.env, required: false }]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      CORS_ORIGINS: http://localhost:3000
+    volumes: [nf-data:/data]
+    ports: ["8000:8000"]
+    depends_on:
+      redis: { condition: service_healthy }
+
+  worker:
+    build: .
+    command: ["celery", "-A", "backend.app.celery_app", "worker", "--loglevel=info", "--concurrency=2"]
+    env_file: [{ path: backend/.env, required: false }]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    volumes: [nf-data:/data]
+    depends_on:
+      redis: { condition: service_healthy }
+
+  frontend:
+    build:
+      context: frontend
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8000
+    ports: ["3000:3000"]
+    depends_on: [api]
+
+volumes:
+  redis-data:
+  nf-data:
