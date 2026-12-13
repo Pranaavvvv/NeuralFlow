@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 import os
 import shutil
@@ -9,13 +10,13 @@ import joblib
 import pandas as pd
 import psutil
 import redis.asyncio as aioredis
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
-from backend.app import telemetry
+from backend.app import llm, telemetry
 from backend.app.celery_app import celery_app, run_orchestration_task
-from backend.app.config import CORS_ORIGINS, MAX_UPLOAD_MB, OPENROUTER_API_KEY, REDIS_URL
+from backend.app.config import CORS_ORIGINS, MAX_SERVED_ROWS_LOGGED, MAX_UPLOAD_MB, OPENROUTER_API_KEY, REDIS_URL
 from backend.app.database import (
     create_experiment,
     delete_experiment,
@@ -26,10 +27,10 @@ from backend.app.database import (
     update_experiment,
 )
 from backend.app.ml.registry import METRICS
-from backend.app.models import PHASES, OrchestrateRequest, PredictRequest
+from backend.app.models import PHASES, ExplainRequest, OrchestrateRequest, PredictRequest, ThresholdRequest, WhatIfRequest
 from backend.app.paths import InvalidSessionId, artifact, check_session_id, raw_dataset, session_dir
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 TERMINAL_PHASES = {"Completed", "Failed", "Cancelled"}
 
 app = FastAPI(
@@ -287,26 +288,242 @@ def _load_bundle(path: str, mtime: float) -> dict:
     return joblib.load(path)
 
 
+def _bundle(session_id: str) -> dict:
+    path = artifact(session_id, "model.joblib")
+    if not os.path.exists(path):
+        raise HTTPException(404, "No trained model for this experiment")
+    return _load_bundle(path, os.path.getmtime(path))
+
+
+def _serving_config(session_id: str) -> dict:
+    path = artifact(session_id, "serving.json")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    return {}
+
+
+def _threshold(session_id: str, bundle: dict) -> float | None:
+    override = _serving_config(session_id).get("threshold")
+    return override if override is not None else bundle.get("threshold")
+
+
+def _log_served(session_id: str, rows: list[dict]) -> None:
+    """Append served rows (JSON lines) so drift can be measured on real traffic."""
+    path = artifact(session_id, "served.jsonl")
+    if os.path.exists(path) and os.path.getsize(path) > MAX_SERVED_ROWS_LOGGED * 2000:
+        return  # rough cap (~2 KB a row) so the log cannot fill the disk
+    with open(path, "a", encoding="utf-8") as f:
+        for row in rows:
+            f.write(json.dumps(row, default=str) + "\n")
+
+
 @app.get("/api/v1/predict/{session_id}/schema")
 async def predict_schema(session_id: str):
     profile = _read_json(session_id, "profile.json")
-    return {"target": profile["target"], "task_type": profile["task_type"],
-            "numeric": profile["numeric"],
-            "categorical": profile["categorical_low"] + profile["categorical_high"]}
+    out = {"target": profile["target"], "task_type": profile["task_type"],
+           "numeric": profile["numeric"],
+           "categorical": profile["categorical_low"] + profile["categorical_high"],
+           "datetime": profile.get("datetime", []), "text": profile.get("text", [])}
+    try:
+        out["schema"] = _bundle(session_id).get("schema")
+    except HTTPException:
+        out["schema"] = None
+    return out
 
 
 @app.post("/api/v1/predict/{session_id}")
 async def predict(session_id: str, body: PredictRequest):
     from backend.app.ml.engine import predict as run_predict
 
-    path = artifact(session_id, "model.joblib")
-    if not os.path.exists(path):
-        raise HTTPException(404, "No trained model for this experiment")
-    bundle = _load_bundle(path, os.path.getmtime(path))
+    bundle = _bundle(session_id)
     try:
-        return await asyncio.to_thread(run_predict, bundle, body.rows)
+        result = await asyncio.to_thread(run_predict, bundle, body.rows, _threshold(session_id, bundle))
     except Exception as e:
         raise HTTPException(422, f"Prediction failed: {e}") from e
+    if body.log:
+        await asyncio.to_thread(_log_served, session_id, body.rows)
+    return result
+
+
+@app.post("/api/v1/explain/{session_id}")
+async def explain_prediction(session_id: str, body: ExplainRequest):
+    """Why did the model predict this? Shapley contributions per input column, plus a narrative."""
+    from backend.app.ml.engine import predict as run_predict
+    from backend.app.ml.explain import narrate, shapley_values
+
+    bundle = _bundle(session_id)
+    try:
+        exp = await asyncio.to_thread(shapley_values, bundle, body.row)
+        pred = await asyncio.to_thread(run_predict, bundle, [body.row], _threshold(session_id, bundle))
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    exp["prediction"] = pred["predictions"][0]
+    exp["probabilities"] = (pred.get("probabilities") or [None])[0]
+    if body.narrative:
+        text = narrate(exp, bundle["task_type"])
+        exp["narrative"], exp["narrative_source"] = text, "template"
+        if OPENROUTER_API_KEY:
+            polished = await asyncio.to_thread(llm.ask, NARRATIVE_PROMPT.format(target=bundle["target"], facts=text), 250)
+            if polished:
+                exp["narrative"], exp["narrative_source"] = polished.strip(), "llm"
+    return exp
+
+
+NARRATIVE_PROMPT = """Rewrite this model explanation for a non-technical business user in 2-3 sentences.
+Keep every number exactly as given, do not add causes that are not listed, and say these are the
+model's reasons, not proven causes. Target: {target}.
+
+{facts}"""
+
+
+@app.post("/api/v1/whatif/{session_id}")
+async def what_if(session_id: str, body: WhatIfRequest):
+    from backend.app.ml.explain import what_if as run_what_if
+
+    bundle = _bundle(session_id)
+    try:
+        return await asyncio.to_thread(run_what_if, bundle, body.row, body.feature)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.get("/api/v1/threshold/{session_id}")
+async def get_threshold(session_id: str):
+    bundle = _bundle(session_id)
+    return {"tuned": bundle.get("threshold"), "active": _threshold(session_id, bundle),
+            "binary": bundle["task_type"] == "classification" and len(bundle.get("classes") or []) == 2}
+
+
+@app.put("/api/v1/threshold/{session_id}")
+async def set_threshold(session_id: str, body: ThresholdRequest):
+    """Override the decision threshold used for serving (binary classifiers only)."""
+    bundle = _bundle(session_id)
+    if bundle["task_type"] != "classification" or len(bundle.get("classes") or []) != 2:
+        raise HTTPException(422, "Thresholds apply to binary classifiers only")
+    cfg = _serving_config(session_id) | {"threshold": body.threshold}
+    with open(artifact(session_id, "serving.json"), "w", encoding="utf-8") as f:
+        json.dump(cfg, f)
+    return {"tuned": bundle.get("threshold"), "active": _threshold(session_id, bundle)}
+
+
+def _drift_report(bundle: dict, frame: pd.DataFrame) -> dict:
+    from backend.app.ml.drift import compute_drift
+    from backend.app.ml.engine import to_frame
+
+    X, _ = to_frame(bundle, frame)
+    return compute_drift(bundle, X)
+
+
+@app.get("/api/v1/drift/{session_id}")
+async def drift_from_traffic(session_id: str, last: int = Query(5000, ge=30, le=50000)):
+    """Drift of the rows sent to /predict (most recent ``last``) against the training data."""
+    bundle = _bundle(session_id)
+    path = artifact(session_id, "served.jsonl")
+    if not os.path.exists(path):
+        raise HTTPException(404, "No prediction traffic logged yet. Call /predict or upload a batch.")
+    with open(path, encoding="utf-8") as f:
+        rows = [json.loads(line) for line in f.readlines()[-last:] if line.strip()]
+    if len(rows) < 30:
+        raise HTTPException(422, f"Need at least 30 served rows for a drift check (have {len(rows)}).")
+    try:
+        report = await asyncio.to_thread(_drift_report, bundle, pd.DataFrame(rows))
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    return report | {"source": "served traffic"}
+
+
+@app.post("/api/v1/drift/{session_id}")
+async def drift_from_batch(session_id: str, file: UploadFile = File(...)):
+    """Upload a CSV batch (e.g. this week's data) and compare it with the training data."""
+    bundle = _bundle(session_id)
+    raw = await file.read(MAX_UPLOAD_MB * 1024 * 1024 + 1)
+    if len(raw) > MAX_UPLOAD_MB * 1024 * 1024:
+        raise HTTPException(413, f"File exceeds {MAX_UPLOAD_MB} MB")
+    try:
+        frame = pd.read_csv(io.BytesIO(raw))
+    except Exception as e:
+        raise HTTPException(422, f"Could not parse CSV: {e}") from e
+    if len(frame) < 30:
+        raise HTTPException(422, "Need at least 30 rows for a drift check")
+    try:
+        report = await asyncio.to_thread(_drift_report, bundle, frame)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    return report | {"source": file.filename or "uploaded batch"}
+
+
+@app.get("/api/v1/export/{session_id}")
+async def export_model(session_id: str):
+    """Self-contained deployment package: model, FastAPI server, CLI, Dockerfile, pinned requirements."""
+    from backend.app.export import build_export
+
+    bundle = _bundle(session_id)
+    data = await asyncio.to_thread(build_export, session_id, bundle)
+    return Response(data, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="neuralflow-model-{session_id[:8]}.zip"'})
+
+
+# --------------------------------------------------------------------------- results + comparison
+
+def _maybe(session_id: str, name: str):
+    try:
+        return _read_json(session_id, name)
+    except HTTPException:
+        return None
+
+
+@app.get("/api/v1/results/{session_id}")
+async def get_results(session_id: str):
+    """Everything the results view needs in one call."""
+    check_session_id(session_id)
+    exp = get_experiment(session_id)
+    if not exp:
+        raise HTTPException(404, "Experiment not found")
+    out = {"experiment": exp}
+    for key, name in [("profile", "profile.json"), ("leaderboard", "leaderboard.json"), ("tuning", "tuning_report.json"),
+                      ("holdout", "holdout.json"), ("evaluation", "evaluation.json"),
+                      ("feature_engineering", "feature_engineering.json"), ("explainability", "explainability.json")]:
+        out[key] = _maybe(session_id, name)
+    try:
+        bundle = _bundle(session_id)
+        out["schema"] = bundle.get("schema")
+        out["serving"] = {"threshold": _threshold(session_id, bundle), "tuned_threshold": bundle.get("threshold"),
+                          "classes": bundle.get("classes"), "model_name": bundle.get("model_name")}
+    except HTTPException:
+        out["schema"], out["serving"] = None, None
+    return out
+
+
+@app.get("/api/v1/compare")
+async def compare(ids: str = Query(..., description="2-4 comma-separated experiment ids")):
+    """Side-by-side summary of several experiments."""
+    sids = [check_session_id(s.strip()) for s in ids.split(",") if s.strip()]
+    if not 2 <= len(sids) <= 4:
+        raise HTTPException(422, "Compare 2 to 4 experiments")
+    out = []
+    for sid in sids:
+        exp = get_experiment(sid)
+        if not exp:
+            raise HTTPException(404, f"Experiment {sid} not found")
+        profile, tuning, holdout = _maybe(sid, "profile.json"), _maybe(sid, "tuning_report.json"), _maybe(sid, "holdout.json")
+        expl, fe, board = _maybe(sid, "explainability.json"), _maybe(sid, "feature_engineering.json"), _maybe(sid, "leaderboard.json")
+        out.append({
+            "experiment": exp,
+            "task_type": (profile or {}).get("task_type"),
+            "target": (profile or {}).get("target"),
+            "features": (profile or {}).get("features", []),
+            "dropped": (profile or {}).get("dropped", {}),
+            "warnings": (profile or {}).get("warnings", []),
+            "engineered": (fe or {}).get("kept", []),
+            "tuning": {k: (tuning or {}).get(k) for k in ("model_name", "best_parameters", "cv_score", "metric", "n_trials",
+                                                           "improved", "threshold", "class_weighted", "ensembles")},
+            "holdout": {k: v for k, v in (holdout or {}).items() if not isinstance(v, (dict, list))},
+            "baseline": (holdout or {}).get("baseline"),
+            "top_features": [f["feature"] for f in (expl or {}).get("features", [])[:8]],
+            "leaderboard": [r for r in (board or []) if r.get("status", "ok") == "ok"][:5],
+        })
+    return out
 
 
 @app.get("/api/v1/models")
