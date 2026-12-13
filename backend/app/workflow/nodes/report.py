@@ -50,6 +50,25 @@ def build_model_card(state: PipelineState) -> str:
                      f"({tuning.get('n_pruned', 0)} pruned), {verdict}")
     if tuning.get("best_parameters"):
         lines.append(f"- Parameters: `{json.dumps(tuning['best_parameters'])}`")
+    for e in tuning.get("ensembles") or []:
+        verdict = "selected" if e["selected"] else "not selected (needs a clear gain over the best single model)"
+        lines.append(f"- {e['model_name']}: CV {metric} {_fmt(e['cv_mean'])} ± {_fmt(e['cv_std'])}, {verdict}")
+    if tuning.get("class_weighted"):
+        lines.append("- Imbalanced target: models trained with balanced class weights")
+    if tuning.get("threshold") is not None:
+        lines.append(f"- Decision threshold: {tuning['threshold']:.2f} (tuned on out-of-fold training predictions "
+                     f"for {tuning.get('threshold_objective')})")
+    fe_path = artifact(sid, "feature_engineering.json")
+    if os.path.exists(fe_path):
+        fe = _load(sid, "feature_engineering.json")
+        if fe.get("enabled"):
+            lines += ["", "## Feature engineering agent", "",
+                      f"Proposals from the {'LLM' if fe['source'] == 'llm' else 'heuristic proposer'}, validated by "
+                      f"{fe['validation']}. Probe {fe['metric']}: {_fmt(fe['baseline_score'])} -> {_fmt(fe['final_score'])}.", "",
+                      "| Feature | Expression | Gain | Decision |", "|---|---|---|---|"]
+            for d in fe["decisions"]:
+                gain = f"{d['gain']:+.4f}" if d.get("gain") is not None else "-"
+                lines.append(f"| {d['name']} | `{d['expression']}` | {gain} | {d['status']} |")
     lines += ["", "## Leaderboard", "", f"| Rank | Model | {metric} (CV mean ± std) | Fit time |", "|---|---|---|---|"]
     for i, r in enumerate(board, 1):
         if r.get("status", "ok") != "ok":

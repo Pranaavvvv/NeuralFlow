@@ -65,7 +65,8 @@ def profile_node(state: PipelineState) -> dict:
 
     publish_log(sid, f"Task: {profile.task_type} | target: {profile.target} (chosen by {source})")
     publish_log(sid, f"Features: {len(profile.numeric)} numeric, {len(profile.categorical_low)} categorical, "
-                     f"{len(profile.categorical_high)} high-cardinality")
+                     f"{len(profile.categorical_high)} high-cardinality, {len(profile.datetime)} date, "
+                     f"{len(profile.text)} free-text")
     for col, why in profile.dropped.items():
         publish_log(sid, f"Dropped '{col}': {why}")
     for w in profile.warnings:

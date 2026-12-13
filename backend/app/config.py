@@ -26,6 +26,9 @@ TIME_BUDGET_S = float(os.getenv("TIME_BUDGET_S", "900"))
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "100"))
 MAX_GENERATION_ATTEMPTS = int(os.getenv("MAX_GENERATION_ATTEMPTS", "3"))
 CODEGEN_TIMEOUT_S = int(os.getenv("CODEGEN_TIMEOUT_S", "60"))
+FEATURE_ENGINEERING = os.getenv("FEATURE_ENGINEERING", "1") not in ("0", "false", "False")
+ENSEMBLES = os.getenv("ENSEMBLES", "1") not in ("0", "false", "False")
+MAX_SERVED_ROWS_LOGGED = int(os.getenv("MAX_SERVED_ROWS_LOGGED", "50000"))
 
 CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",") if o.strip()]
 

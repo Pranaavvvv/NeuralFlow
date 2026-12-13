@@ -3,8 +3,8 @@
     ingest ──(retry with error feedback, up to N)──┐
       │  ▲───────────────────────────────────────────┘
       ▼
-    profile_data ──► train_supervised ─┐
-       └───────────► train_clustering ─┴─► report ──► finalize ──► END
+    profile_data ──► engineer ──► train_supervised ─┐
+       └────────────────────────► train_clustering ─┴─► report ──► finalize ──► END
        (any node: exception or user cancel ──► halt ──► END)
 
 Every node is wrapped so that an exception, or a user cancel, routes to a single terminal
@@ -25,6 +25,7 @@ from backend.app.logger import get_logger
 from backend.app.ml.engine import Cancelled
 from backend.app.models import PipelineState
 from backend.app.telemetry import is_cancelled, publish_event, publish_log, publish_phase
+from backend.app.workflow.nodes.engineer import engineer_node
 from backend.app.workflow.nodes.ingest import ingest_node
 from backend.app.workflow.nodes.profile import profile_node
 from backend.app.workflow.nodes.report import finalize_node, report_node
@@ -101,6 +102,7 @@ def build_graph():
     g = StateGraph(PipelineState)
     g.add_node("ingest", guarded("Ingestion", "Ingestion", ingest_node))
     g.add_node("profile_data", guarded("Profiling", "Profiling", profile_node))
+    g.add_node("engineer", guarded("Engineering", "Engineering", engineer_node))
     g.add_node("train_supervised", guarded("Training", None, train_supervised_node))
     g.add_node("train_clustering", guarded("Training", None, train_clustering_node))
     g.add_node("report", guarded("Reporting", "Reporting", report_node))
@@ -111,7 +113,8 @@ def build_graph():
     g.add_conditional_edges("ingest", after_ingest,
                             {"profile": "profile_data", "retry": "ingest", "give_up": "halt", "halt": "halt"})
     g.add_conditional_edges("profile_data", after_profile,
-                            {"supervised": "train_supervised", "clustering": "train_clustering", "halt": "halt"})
+                            {"supervised": "engineer", "clustering": "train_clustering", "halt": "halt"})
+    g.add_conditional_edges("engineer", next_or_halt("train"), {"train": "train_supervised", "halt": "halt"})
     for trainer in ("train_supervised", "train_clustering"):
         g.add_conditional_edges(trainer, next_or_halt("report"), {"report": "report", "halt": "halt"})
     g.add_conditional_edges("report", next_or_halt("finalize"), {"finalize": "finalize", "halt": "halt"})

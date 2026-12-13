@@ -4,7 +4,7 @@ import json
 import joblib
 import pandas as pd
 
-from backend.app.config import OPTUNA_TRIALS, TIME_BUDGET_S, TUNE_TOP_K
+from backend.app.config import ENSEMBLES, OPTUNA_TRIALS, TIME_BUDGET_S, TUNE_TOP_K
 from backend.app.ml import engine
 from backend.app.ml.profiling import profile_dataset
 from backend.app.models import PipelineState
@@ -21,6 +21,7 @@ def _persist(sid: str, run: engine.SupervisedRun) -> None:
     _write_json(sid, "leaderboard.json", run.leaderboard)
     _write_json(sid, "tuning_report.json", run.tuning)
     _write_json(sid, "holdout.json", run.holdout)
+    _write_json(sid, "evaluation.json", run.curves)
     _write_json(sid, "explainability.json", {
         "method": "permutation importance on holdout (original columns)",
         "features": run.importance,
@@ -35,6 +36,7 @@ def _run(state: PipelineState, supervised: bool) -> dict:
     sid = state["session_id"]
     df = pd.read_csv(state["dataset_path"])
     profile = profile_dataset(df, state.get("target_column"), state.get("task_type"))
+    profile.engineered = list(state.get("engineered_features") or [])
 
     def on_stage(phase: str):
         publish_phase(sid, phase)
@@ -43,7 +45,7 @@ def _run(state: PipelineState, supervised: bool) -> dict:
     common = dict(log=lambda m: publish_log(sid, m), should_cancel=lambda: is_cancelled(sid), on_stage=on_stage)
     if supervised:
         run = engine.run_supervised(df, profile, state.get("target_metric"), n_trials=OPTUNA_TRIALS,
-                                    tune_top_k=TUNE_TOP_K, time_budget_s=TIME_BUDGET_S, **common)
+                                    tune_top_k=TUNE_TOP_K, time_budget_s=TIME_BUDGET_S, ensembles=ENSEMBLES, **common)
     else:
         run = engine.run_clustering(df, profile, **common)
 

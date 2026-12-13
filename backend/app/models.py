@@ -21,6 +21,9 @@ class PipelineState(TypedDict, total=False):
     intent_source: str | None  # "llm" | "heuristic" | "user"
     profile: dict[str, Any]
 
+    # Feature engineering agent
+    engineered_features: list[dict[str, str]]
+
     # Training results
     best_model_name: str | None
     metric: str | None
@@ -47,7 +50,22 @@ class OrchestrateRequest(BaseModel):
 
 class PredictRequest(BaseModel):
     rows: list[dict[str, Any]] = Field(min_length=1, max_length=10_000)
+    log: bool = Field(default=True, description="Record the rows for drift monitoring")
+
+
+class ExplainRequest(BaseModel):
+    row: dict[str, Any]
+    narrative: bool = Field(default=True, description="Add a plain-English summary (LLM-polished when available)")
+
+
+class WhatIfRequest(BaseModel):
+    row: dict[str, Any]
+    feature: str
+
+
+class ThresholdRequest(BaseModel):
+    threshold: float | None = Field(ge=0.01, le=0.99, description="null restores the tuned threshold")
 
 
 # Phases streamed to the UI, in order. Terminal states: Completed | Failed | Cancelled.
-PHASES = ["Queued", "Ingestion", "Profiling", "Training", "Tuning", "Evaluation", "Reporting", "Completed"]
+PHASES = ["Queued", "Ingestion", "Profiling", "Engineering", "Training", "Tuning", "Evaluation", "Reporting", "Completed"]
