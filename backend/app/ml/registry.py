@@ -106,7 +106,10 @@ def _catboost(task: str):
     from .compat import SkCatBoostRegressor as reg
 
     def build(p):
-        common = dict(random_seed=SEED, verbose=0, thread_count=1, allow_writing_files=False)
+        # 400 iterations (not CatBoost's 1000) keeps it in line with the other boosters' default budgets;
+        # Optuna still searches 200-800.
+        common = dict(random_seed=SEED, verbose=0, thread_count=-1, allow_writing_files=False)
+        p = {"iterations": 400, **p}
         return clf(**common, **p) if task == "classification" else reg(**common, **p)
 
     def space(t):
@@ -204,6 +207,21 @@ def _knn(task: str):
         }
 
     return Candidate("KNN", build, space, max_rows=50_000)
+
+
+def balancing_kwargs(name: str, y) -> dict:
+    """Constructor arguments that re-weight classes for an imbalanced target (empty if unsupported)."""
+    import numpy as np
+
+    if name in ("Logistic Regression", "Random Forest", "Extra Trees", "HistGradientBoosting", "LightGBM", "SVM"):
+        return {"class_weight": "balanced"}
+    if name == "CatBoost":
+        return {"auto_class_weights": "Balanced"}
+    if name == "XGBoost":
+        counts = np.bincount(np.asarray(y, dtype=int))
+        if len(counts) == 2 and counts[1] > 0:
+            return {"scale_pos_weight": round(float(counts[0] / counts[1]), 4)}
+    return {}  # KNN: no class weights
 
 
 def candidates_for(task: str, n_rows: int) -> list[Candidate]:

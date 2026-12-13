@@ -9,6 +9,7 @@ import pandas as pd
 
 TASKS = ("classification", "regression", "clustering")
 LOW_CARDINALITY = 15
+IMBALANCE_RATIO = 0.2  # minority share below which class weighting kicks in
 _ID_NAME = re.compile(r"(^|_)(id|uuid|guid|key)$|^(id|index|row)$", re.IGNORECASE)
 
 
@@ -21,6 +22,9 @@ class DatasetProfile:
     numeric: list[str] = field(default_factory=list)
     categorical_low: list[str] = field(default_factory=list)
     categorical_high: list[str] = field(default_factory=list)
+    datetime: list[str] = field(default_factory=list)
+    text: list[str] = field(default_factory=list)
+    engineered: list[dict] = field(default_factory=list)  # validated expressions from the feature agent
     dropped: dict[str, str] = field(default_factory=dict)
     missing_pct: dict[str, float] = field(default_factory=dict)
     class_balance: dict[str, float] | None = None
@@ -28,7 +32,12 @@ class DatasetProfile:
 
     @property
     def features(self) -> list[str]:
-        return self.numeric + self.categorical_low + self.categorical_high
+        """Raw input columns the model expects (engineered columns are derived from these)."""
+        return self.numeric + self.categorical_low + self.categorical_high + self.datetime + self.text
+
+    @property
+    def is_imbalanced(self) -> bool:
+        return bool(self.class_balance) and min(self.class_balance.values()) < IMBALANCE_RATIO
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -93,6 +102,17 @@ def _is_id_like(s: pd.Series, n_rows: int) -> bool:
     return False
 
 
+def _looks_like_text(s: pd.Series) -> bool:
+    """Free text (reviews, descriptions, tickets): long, multi-word, mostly unique strings."""
+    if pd.api.types.is_numeric_dtype(s) or pd.api.types.is_bool_dtype(s):
+        return False
+    sample = s.dropna().astype(str).head(500)
+    if len(sample) < 10:
+        return False
+    words = sample.str.split().str.len()
+    return bool(words.mean() >= 4 and sample.str.len().mean() >= 20 and sample.nunique() / len(sample) > 0.5)
+
+
 def _looks_like_datetime(s: pd.Series) -> bool:
     if pd.api.types.is_datetime64_any_dtype(s):
         return True
@@ -132,6 +152,8 @@ def detect_leakage(df: pd.DataFrame, target: str, prof: DatasetProfile, max_rows
         y = pd.to_numeric(y, errors="coerce")
     suspects: dict[str, float] = {}
     for col in prof.features:
+        if col in prof.text:
+            continue
         x = data[col]
         if col in prof.numeric:
             X = x.astype(float).fillna(x.astype(float).median()).to_frame()
@@ -168,13 +190,15 @@ def profile_dataset(df: pd.DataFrame, target: str | None, task_hint: str | None 
         elif s.nunique(dropna=True) <= 1:
             prof.dropped[col] = "constant"
         elif _looks_like_datetime(s):
-            prof.dropped[col] = "datetime (not yet supported)"
+            prof.datetime.append(col)
+        elif _looks_like_text(s):
+            prof.text.append(col)
         elif _is_id_like(s, n_rows):
             prof.dropped[col] = "identifier-like (would leak or add noise)"
         elif pd.api.types.is_bool_dtype(s) or pd.api.types.is_numeric_dtype(s):
             prof.numeric.append(col)
         elif pd.api.types.is_datetime64_any_dtype(s):
-            prof.dropped[col] = "datetime (not yet supported)"
+            prof.datetime.append(col)
         elif s.nunique(dropna=True) <= LOW_CARDINALITY:
             prof.categorical_low.append(col)
         else:
@@ -182,7 +206,7 @@ def profile_dataset(df: pd.DataFrame, target: str | None, task_hint: str | None 
 
     if target is not None:
         for col, score in detect_leakage(df, target, prof).items():
-            for bucket in (prof.numeric, prof.categorical_low, prof.categorical_high):
+            for bucket in (prof.numeric, prof.categorical_low, prof.categorical_high, prof.datetime):
                 if col in bucket:
                     bucket.remove(col)
             prof.dropped[col] = f"suspected target leakage: predicts '{target}' alone with score {score:.3f}"
@@ -194,9 +218,10 @@ def profile_dataset(df: pd.DataFrame, target: str | None, task_hint: str | None 
     if task == "classification":
         counts = df[target].value_counts(normalize=True)
         prof.class_balance = {str(k): round(float(v), 4) for k, v in counts.items()}
-        if counts.min() < 0.1:
+        if counts.min() < IMBALANCE_RATIO:
             prof.warnings.append(
-                f"Imbalanced target: minority class is {counts.min():.1%}. Prefer f1/roc_auc over accuracy."
+                f"Imbalanced target: minority class is {counts.min():.1%}. Using class weights and a tuned "
+                "decision threshold; prefer f1/roc_auc over accuracy."
             )
         if df[target].value_counts().min() < 2:
             prof.warnings.append("Some classes have a single example; they will be dropped.")
