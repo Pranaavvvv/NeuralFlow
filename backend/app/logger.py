@@ -1,12 +1,14 @@
-import logging
 import json
-from datetime import datetime
+import logging
+from datetime import UTC, datetime
+
 from backend.app.config import LOG_LEVEL
+
 
 class JsonFormatter(logging.Formatter):
     def format(self, record):
         log_record = {
-            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "timestamp": datetime.now(UTC).isoformat(),
             "level": record.levelname,
             "logger": record.name,
             "message": record.getMessage(),

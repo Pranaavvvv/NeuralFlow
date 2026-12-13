@@ -1,30 +1,21 @@
-import os
-import json
 from celery import Celery
-from backend.app.workflow.graph import run_pipeline
-from backend.app.database import update_experiment
-from backend.app.config import REDIS_URL
-from backend.app.telemetry import publish_phase, publish_event
 
-celery_app = Celery(
-    "ml_orchestrator",
-    broker=REDIS_URL,
-    backend=REDIS_URL
+from backend.app.config import REDIS_URL
+
+celery_app = Celery("neuralflow", broker=REDIS_URL, backend=REDIS_URL)
+celery_app.conf.update(
+    task_acks_late=True,              # a crashed worker's run is re-delivered instead of lost
+    worker_prefetch_multiplier=1,     # AutoML runs are long; don't hoard them on one worker
+    task_track_started=True,
+    result_expires=7 * 24 * 3600,
 )
 
+
 @celery_app.task(name="run_orchestration_task")
-def run_orchestration_task(session_id: str, dataset_prompt: str, target_metric: str = "accuracy"):
-    """
-    Celery background task to run the LangGraph pipeline.
-    """
-    publish_phase(session_id, "Idle")
-    publish_event(session_id, "System", "STARTED", "Pipeline initialized.")
-    
-    try:
-        run_pipeline(session_id, dataset_prompt, target_metric)
-        return "Success"
-    except Exception as e:
-        publish_event(session_id, "System", "FAILED", str(e))
-        publish_phase(session_id, "Failed")
-        update_experiment(session_id, status="failed")
-        raise e
+def run_orchestration_task(session_id: str, prompt: str, target_metric: str | None = None,
+                           target_column: str | None = None) -> str:
+    # Imported lazily so the API process doesn't load the ML stack just to enqueue a job.
+    from backend.app.workflow.graph import run_pipeline
+
+    state = run_pipeline(session_id, prompt, target_metric, target_column)
+    return state.get("current_phase", "unknown")

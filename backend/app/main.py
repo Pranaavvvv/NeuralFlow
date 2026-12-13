@@ -1,243 +1,353 @@
-import os
-import uuid
-import json
 import asyncio
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-import redis.asyncio as redis
+import json
+import os
+import shutil
+import uuid
+from functools import lru_cache
+
+import joblib
 import pandas as pd
 import psutil
+import redis.asyncio as aioredis
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 
-from backend.app.celery_app import run_orchestration_task, celery_app
-from backend.app.database import get_experiment, list_experiments, list_models, create_experiment, delete_experiment, update_experiment
-from backend.app.config import REDIS_URL, DATA_ROOT
+from backend.app import telemetry
+from backend.app.celery_app import celery_app, run_orchestration_task
+from backend.app.config import CORS_ORIGINS, MAX_UPLOAD_MB, OPENROUTER_API_KEY, REDIS_URL
+from backend.app.database import (
+    create_experiment,
+    delete_experiment,
+    delete_model,
+    get_experiment,
+    list_experiments,
+    list_models,
+    update_experiment,
+)
+from backend.app.ml.registry import METRICS
+from backend.app.models import PHASES, OrchestrateRequest, PredictRequest
+from backend.app.paths import InvalidSessionId, artifact, check_session_id, raw_dataset, session_dir
 
-app = FastAPI(title="Autonomous ML Experiment Orchestrator")
+VERSION = "2.0.0"
+TERMINAL_PHASES = {"Completed", "Failed", "Cancelled"}
 
+app = FastAPI(
+    title="NeuralFlow",
+    version=VERSION,
+    description="Autonomous AutoML orchestrator: LangGraph agents + leakage-free sklearn pipelines + Optuna.",
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=CORS_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-def get_raw_data_dir(session_id: str):
-    return os.path.join(DATA_ROOT, session_id, "raw")
 
-def get_clean_data_dir(session_id: str):
-    return os.path.join(DATA_ROOT, session_id, "clean")
+@app.exception_handler(InvalidSessionId)
+async def _bad_session(_: Request, exc: InvalidSessionId):
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
 
-def get_artifacts_dir(session_id: str):
-    return os.path.join(DATA_ROOT, session_id, "artifacts")
 
-from typing import Optional
+def _read_json(session_id: str, name: str):
+    path = artifact(session_id, name)
+    if not os.path.exists(path):
+        raise HTTPException(404, f"{name} not available yet for this experiment")
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
 
-class OrchestrateRequest(BaseModel):
-    prompt: str
-    target_metric: str = "accuracy"
-    session_id: Optional[str] = None
 
-@app.post("/api/v1/orchestrate")
-async def orchestrate(request: OrchestrateRequest):
-    session_id = request.session_id or str(uuid.uuid4())
-    
-    # Register in DB
-    create_experiment(session_id, request.prompt, request.target_metric)
-    
-    # Dispatch async background task using Celery
-    task = run_orchestration_task.delay(session_id, request.prompt, request.target_metric)
-    
-    # Store task ID in Redis for revocation
-    redis_client = redis.from_url(REDIS_URL, decode_responses=True)
-    await redis_client.set(f"task:{session_id}", task.id)
-    await redis_client.aclose()
-    
-    return {"session_id": session_id}
+def _redis() -> aioredis.Redis:
+    return aioredis.from_url(REDIS_URL, decode_responses=True, socket_connect_timeout=1)
 
-@app.post("/api/v1/upload/{session_id}")
-async def upload_custom_dataset(session_id: str, file: UploadFile = File(...)):
+
+# --------------------------------------------------------------------------- health / system
+
+@app.get("/health")
+async def health():
+    r = _redis()
     try:
-        raw_dir = get_raw_data_dir(session_id)
-        os.makedirs(raw_dir, exist_ok=True)
-        file_path = os.path.join(raw_dir, "dataset.csv")
-        with open(file_path, "wb") as f:
-            content = await file.read()
-            f.write(content)
-        return {"message": "Dataset uploaded successfully", "file_path": file_path}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to upload file: {str(e)}")
+        await r.ping()
+        redis_ok = True
+    except Exception:
+        redis_ok = False
+    finally:
+        await r.aclose()
+    return {"status": "ok" if redis_ok else "degraded", "redis": redis_ok, "version": VERSION}
 
-@app.post("/api/v1/stop/{session_id}")
-async def stop_execution(session_id: str):
-    try:
-        redis_client = redis.from_url(REDIS_URL, decode_responses=True)
-        task_id = await redis_client.get(f"task:{session_id}")
-        
-        if task_id:
-            celery_app.control.revoke(task_id, terminate=True, signal='SIGKILL')
-            
-        await redis_client.publish(f"session_{session_id}", json.dumps({"type": "phase", "content": "Failed"}))
-        await redis_client.publish(f"session_{session_id}", json.dumps({"type": "error", "content": "Pipeline execution stopped by user."}))
-        await redis_client.aclose()
-        
-        update_experiment(session_id, status="stopped")
-        
-        return {"message": "Execution stopped successfully."}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-@app.get("/api/v1/dataset/preview/{session_id}")
-async def preview_dataset(session_id: str, stage: str = "clean"):
-    if stage == "raw":
-        file_path = os.path.join(get_raw_data_dir(session_id), "dataset.csv")
-    elif stage == "clean":
-        file_path = os.path.join(get_clean_data_dir(session_id), "cleaned_dataset.csv")
-    else:
-        raise HTTPException(status_code=400, detail="Invalid stage parameter. Must be 'raw' or 'clean'.")
-        
-    if not os.path.exists(file_path):
-        raise HTTPException(status_code=404, detail=f"Dataset not found for stage: {stage}")
-        
-    try:
-        df = pd.read_csv(file_path, nrows=10)
-        df = df.replace({pd.NA: None, float('nan'): None})
-        return {
-            "columns": list(df.columns),
-            "rows": df.to_dict(orient="records")
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error parsing dataset: {str(e)}")
-
-@app.get("/api/v1/download/model/{session_id}")
-async def download_model(session_id: str):
-    file_path = os.path.join(get_artifacts_dir(session_id), "model.joblib")
-    if not os.path.exists(file_path):
-        raise HTTPException(status_code=404, detail="Model artifact not found.")
-    return FileResponse(path=file_path, filename=f"model.joblib")
-
-@app.get("/api/v1/download/dataset/{session_id}")
-async def download_dataset(session_id: str):
-    file_path = os.path.join(get_clean_data_dir(session_id), "cleaned_dataset.csv")
-    if not os.path.exists(file_path):
-        raise HTTPException(status_code=404, detail="Cleaned dataset not found.")
-    return FileResponse(path=file_path, filename=f"cleaned_dataset.csv")
-
-@app.get("/api/v1/leaderboard/{session_id}")
-async def get_leaderboard(session_id: str):
-    file_path = os.path.join(get_artifacts_dir(session_id), "leaderboard.json")
-    if not os.path.exists(file_path):
-        raise HTTPException(status_code=404, detail="Leaderboard not found.")
-        
-    try:
-        with open(file_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error reading leaderboard: {str(e)}")
-
-# --- Dynamic UI Endpoints ---
 
 @app.get("/api/v1/system/config")
 async def get_system_config():
     return {
-        "user": "Sanjeev",
-        "project": "NeuralFlow Base",
-        "version": "v4.0.0-langgraph",
-        "region": "local-env"
+        "project": "NeuralFlow",
+        "version": VERSION,
+        "llm_enabled": bool(OPENROUTER_API_KEY),
+        "metrics": {name: list(m.tasks) for name, m in METRICS.items()},
+        "phases": PHASES,
     }
+
 
 @app.get("/api/v1/infrastructure/metrics")
 async def get_infrastructure_metrics():
-    cpu_percent = psutil.cpu_percent(interval=None)
+    """Real numbers only: host load, live Celery workers and queue depth."""
     mem = psutil.virtual_memory()
-    
+    workers, queued = None, None
+    try:
+        replies = await asyncio.to_thread(lambda: celery_app.control.inspect(timeout=0.5).ping())
+        workers = len(replies or {})
+    except Exception:
+        pass
+    r = _redis()
+    try:
+        queued = await r.llen("celery")
+    except Exception:
+        pass
+    finally:
+        await r.aclose()
+    running = sum(1 for e in list_experiments() if e["status"] == "running")
     return {
-        "cpu_usage": cpu_percent,
+        "cpu_usage": psutil.cpu_percent(interval=None),
         "memory_usage": mem.percent,
-        "active_nodes": 4, 
-        "cost_rate": round((cpu_percent / 100.0) * 12.5, 2) 
+        "memory_used_gb": round(mem.used / 1e9, 2),
+        "cpu_count": psutil.cpu_count(),
+        "active_nodes": workers,
+        "queued_runs": queued,
+        "running_experiments": running,
     }
+
+
+# --------------------------------------------------------------------------- runs
+
+@app.post("/api/v1/upload/{session_id}")
+async def upload_dataset(session_id: str, file: UploadFile = File(...)):
+    check_session_id(session_id)
+    if not (file.filename or "").lower().endswith(".csv"):
+        raise HTTPException(415, "Only .csv files are supported")
+    path = raw_dataset(session_id)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    limit, size = MAX_UPLOAD_MB * 1024 * 1024, 0
+    with open(path, "wb") as out:
+        while chunk := await file.read(1024 * 1024):
+            size += len(chunk)
+            if size > limit:
+                out.close()
+                os.remove(path)
+                raise HTTPException(413, f"File exceeds {MAX_UPLOAD_MB} MB")
+            out.write(chunk)
+    try:
+        head = pd.read_csv(path, nrows=1000)
+    except Exception as e:
+        os.remove(path)
+        raise HTTPException(422, f"Could not parse CSV: {e}") from e
+    if head.shape[1] < 2 or len(head) < 10:
+        os.remove(path)
+        raise HTTPException(422, "CSV needs at least 2 columns and 10 rows")
+    return {"session_id": session_id, "columns": list(head.columns), "bytes": size}
+
+
+@app.post("/api/v1/orchestrate", status_code=202)
+async def orchestrate(request: OrchestrateRequest):
+    session_id = check_session_id(request.session_id) if request.session_id else str(uuid.uuid4())
+    if request.target_metric and request.target_metric not in METRICS:
+        raise HTTPException(422, f"Unknown metric. Choose one of {sorted(METRICS)}")
+    existing = get_experiment(session_id)
+    if existing and existing["status"] in ("queued", "running"):
+        raise HTTPException(409, "This experiment is already running")
+    create_experiment(session_id, request.prompt, request.target_metric or "auto")
+    await asyncio.to_thread(telemetry.reset_session, session_id)
+    telemetry.publish_phase(session_id, "Queued")  # before enqueueing, or a fast worker could overtake it
+    task = run_orchestration_task.delay(session_id, request.prompt, request.target_metric, request.target_column)
+    return {"session_id": session_id, "task_id": task.id}
+
+
+@app.post("/api/v1/stop/{session_id}")
+async def stop_execution(session_id: str):
+    check_session_id(session_id)
+    exp = get_experiment(session_id)
+    if not exp:
+        raise HTTPException(404, "Experiment not found")
+    if exp["status"] not in ("queued", "running"):
+        return {"message": f"Experiment already {exp['status']}"}
+    # Cooperative: the worker checks this flag between models and Optuna trials and exits cleanly.
+    telemetry.request_cancel(session_id)
+    if exp["status"] == "queued":
+        update_experiment(session_id, status="cancelled")
+        telemetry.publish_phase(session_id, "Cancelled")
+    return {"message": "Cancellation requested"}
+
 
 @app.get("/api/v1/experiments")
 async def get_experiments():
     return list_experiments()
 
+
+@app.get("/api/v1/experiments/{session_id}")
+async def get_experiment_detail(session_id: str):
+    check_session_id(session_id)
+    exp = get_experiment(session_id)
+    if not exp:
+        raise HTTPException(404, "Experiment not found")
+    detail = {"experiment": exp}
+    for key, name in [("profile", "profile.json"), ("leaderboard", "leaderboard.json"), ("tuning", "tuning_report.json"),
+                      ("holdout", "holdout.json"), ("explainability", "explainability.json")]:
+        try:
+            detail[key] = _read_json(session_id, name)
+        except HTTPException:
+            detail[key] = None
+    return detail
+
+
 @app.delete("/api/v1/experiments/{session_id}")
 async def delete_experiment_endpoint(session_id: str):
+    check_session_id(session_id)
     delete_experiment(session_id)
+    shutil.rmtree(session_dir(session_id), ignore_errors=True)
+    _load_bundle.cache_clear()
     return {"message": "Deleted"}
+
+
+@app.get("/api/v1/events/{session_id}")
+async def get_events(session_id: str):
+    """Full event history (useful for debugging and for clients that can't use WebSockets)."""
+    check_session_id(session_id)
+    r = _redis()
+    try:
+        entries = await r.xrange(telemetry.stream_key(session_id))
+        return [json.loads(fields["data"]) for _, fields in entries]
+    except Exception:
+        return telemetry.memory_events(session_id)
+    finally:
+        await r.aclose()
+
+
+# --------------------------------------------------------------------------- results
+
+@app.get("/api/v1/dataset/preview/{session_id}")
+async def preview_dataset(session_id: str, rows: int = 10):
+    path = raw_dataset(session_id)
+    if not os.path.exists(path):
+        raise HTTPException(404, "Dataset not found")
+    df = pd.read_csv(path, nrows=max(1, min(rows, 100)))
+    return {"columns": list(df.columns), "rows": json.loads(df.to_json(orient="records"))}
+
+
+@app.get("/api/v1/leaderboard/{session_id}")
+async def get_leaderboard(session_id: str):
+    return _read_json(session_id, "leaderboard.json")
+
+
+@app.get("/api/v1/insights/{session_id}")
+async def get_insights(session_id: str):
+    """Feature importance normalised to the strongest feature (0-100) for the UI bar chart."""
+    data = _read_json(session_id, "explainability.json")
+    feats = [f for f in data.get("features", []) if f["importance"] > 0][:10]
+    top = max((f["importance"] for f in feats), default=0)
+    return [{"label": f["feature"], "width": f"{round(100 * f['importance'] / top) if top else 0}%",
+             "importance": f["importance"], "std": f["std"]} for f in feats]
+
+
+@app.get("/api/v1/recommendation/{session_id}")
+async def get_recommendation(session_id: str):
+    path = artifact(session_id, "recommendation.md")
+    if not os.path.exists(path):
+        raise HTTPException(404, "Recommendation not found")
+    with open(path, encoding="utf-8") as f:
+        return {"markdown": f.read()}
+
+
+@app.get("/api/v1/download/model/{session_id}")
+async def download_model(session_id: str):
+    path = artifact(session_id, "model.joblib")
+    if not os.path.exists(path):
+        raise HTTPException(404, "Model artifact not found")
+    return FileResponse(path, filename=f"neuralflow-{session_id[:8]}.joblib")
+
+
+@app.get("/api/v1/download/artifacts/{session_id}")
+async def download_artifacts(session_id: str):
+    path = artifact(session_id, "experiment_artifacts.zip")
+    if not os.path.exists(path):
+        raise HTTPException(404, "Artifacts not found")
+    return FileResponse(path, filename=f"neuralflow-{session_id[:8]}.zip")
+
+
+@app.get("/api/v1/download/dataset/{session_id}")
+async def download_dataset(session_id: str):
+    path = raw_dataset(session_id)
+    if not os.path.exists(path):
+        raise HTTPException(404, "Dataset not found")
+    return FileResponse(path, filename="dataset.csv")
+
+
+# --------------------------------------------------------------------------- serving
+
+@lru_cache(maxsize=16)
+def _load_bundle(path: str, mtime: float) -> dict:
+    return joblib.load(path)
+
+
+@app.get("/api/v1/predict/{session_id}/schema")
+async def predict_schema(session_id: str):
+    profile = _read_json(session_id, "profile.json")
+    return {"target": profile["target"], "task_type": profile["task_type"],
+            "numeric": profile["numeric"],
+            "categorical": profile["categorical_low"] + profile["categorical_high"]}
+
+
+@app.post("/api/v1/predict/{session_id}")
+async def predict(session_id: str, body: PredictRequest):
+    from backend.app.ml.engine import predict as run_predict
+
+    path = artifact(session_id, "model.joblib")
+    if not os.path.exists(path):
+        raise HTTPException(404, "No trained model for this experiment")
+    bundle = _load_bundle(path, os.path.getmtime(path))
+    try:
+        return await asyncio.to_thread(run_predict, bundle, body.rows)
+    except Exception as e:
+        raise HTTPException(422, f"Prediction failed: {e}") from e
+
 
 @app.get("/api/v1/models")
 async def get_models():
     return list_models()
 
-@app.get("/api/v1/insights/{session_id}")
-async def get_insights(session_id: str):
-    """Returns dynamic feature importance from SHAP."""
-    file_path = os.path.join(get_artifacts_dir(session_id), "explainability.json")
-    if not os.path.exists(file_path):
-        return [
-            {"label": "Waiting for SHAP analysis...", "width": "0%"}
-        ]
-        
-    try:
-        with open(file_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            
-        features = data.get("top_features", [])
-        scores = data.get("importance_scores", [])
-        
-        if not features or not scores:
-            return []
-            
-        max_score = max(scores)
-        results = []
-        for i, feat in enumerate(features):
-            width = f"{int((scores[i] / max_score) * 100)}%" if max_score > 0 else "0%"
-            results.append({"label": feat, "width": width})
-            
-        return results
-    except Exception as e:
-        return [{"label": "Error loading insights", "width": "0%"}]
 
-@app.get("/api/v1/recommendation/{session_id}")
-async def get_recommendation(session_id: str):
-    """Returns the LLM recommendation markdown."""
-    file_path = os.path.join(get_artifacts_dir(session_id), "recommendation.md")
-    if not os.path.exists(file_path):
-        raise HTTPException(status_code=404, detail="Recommendation not found.")
-        
-    try:
-        with open(file_path, "r", encoding="utf-8") as f:
-            content = f.read()
-        return {"markdown": content}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+@app.delete("/api/v1/models/{model_id}")
+async def delete_model_endpoint(model_id: str):
+    check_session_id(model_id)
+    delete_model(model_id)
+    return {"message": "Deleted"}
 
-# --- WebSocket ---
+
+# --------------------------------------------------------------------------- live stream
 
 @app.websocket("/api/v1/stream/{session_id}")
 async def stream(websocket: WebSocket, session_id: str):
-    await websocket.accept()
-    redis_client = redis.from_url(REDIS_URL, decode_responses=True)
-    pubsub = redis_client.pubsub()
-    await pubsub.subscribe(f"session_{session_id}")
-    
     try:
-        while True:
-            message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
-            if message:
-                await websocket.send_text(message["data"])
-            else:
-                await asyncio.sleep(0.1)
+        check_session_id(session_id)
+    except InvalidSessionId:
+        await websocket.close(code=1008)
+        return
+    await websocket.accept()
+    r = _redis()
+    key = telemetry.stream_key(session_id)
+    last_id = "0-0"  # replay everything already emitted, then tail
+    finished = False
+    try:
+        while not finished:
+            batches = await r.xread({key: last_id}, block=1000, count=200)
+            for _, entries in batches or []:
+                for entry_id, fields in entries:
+                    last_id = entry_id
+                    await websocket.send_text(fields["data"])
+                    event = json.loads(fields["data"])
+                    finished |= event.get("type") == "phase" and event.get("content") in TERMINAL_PHASES
+        await websocket.close()
     except WebSocketDisconnect:
-        print(f"Client disconnected from session {session_id}")
+        pass
     except Exception as e:
-        print(f"WebSocket error: {e}")
+        telemetry.logger.warning(f"WebSocket stream for {session_id} ended: {e}")
     finally:
-        await pubsub.unsubscribe(f"session_{session_id}")
-        await pubsub.close()
-        await redis_client.aclose()
+        await r.aclose()
