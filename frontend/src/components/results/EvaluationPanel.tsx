@@ -101,9 +101,9 @@ function ThresholdExplorer({ sessionId, sweep, tuned, active, positive, onChange
       </p>
       <div className="flex gap-2">
         <button disabled={saving} onClick={() => save(Number(t.toFixed(2)))}
-          className="bg-black text-white px-4 py-2 rounded-full text-[13px] font-bold disabled:opacity-50">Use {t.toFixed(2)} for predictions</button>
+          className="bg-black text-white px-4 py-2 rounded-lg text-[13px] font-bold disabled:opacity-50">Use {t.toFixed(2)} for predictions</button>
         <button disabled={saving} onClick={() => save(null)}
-          className="bg-white border border-[var(--color-outline-variant)] px-4 py-2 rounded-full text-[13px] font-bold disabled:opacity-50">Reset to tuned</button>
+          className="bg-white border border-[var(--color-outline-variant)] px-4 py-2 rounded-lg text-[13px] font-bold disabled:opacity-50">Reset to tuned</button>
       </div>
     </div>
   );

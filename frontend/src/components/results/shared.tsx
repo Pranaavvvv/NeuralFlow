@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { Panel, PanelHeader } from "../ui";
 
 // Validated categorical slots (dataviz reference palette, light surface): fixed order, never cycled.
 export const SERIES = ["#257de0", "#f47230", "#00b894"] as const;
@@ -19,36 +20,29 @@ export const AXIS_TICK = { fill: "var(--color-outline)", fontSize: 12, fontWeigh
 export const TOOLTIP_STYLE = {
   backgroundColor: "var(--color-inverse-surface)",
   border: "none",
-  borderRadius: "12px",
+  borderRadius: "8px",
+  boxShadow: "0 12px 32px -8px rgba(0,0,0,0.35)",
+  padding: "10px 14px",
   color: "var(--color-inverse-on-surface)",
   fontWeight: 600,
   fontSize: 12,
 };
 
-export function Card({ icon, title, subtitle, children, right }: {
-  icon: string; title: string; subtitle?: ReactNode; children: ReactNode; right?: ReactNode;
+export function Card({ icon, title, subtitle, children, right, id }: {
+  icon: string; title: string; subtitle?: ReactNode; children: ReactNode; right?: ReactNode; id?: string;
 }) {
   return (
-    <div className="bg-white/50 backdrop-blur-xl rounded-[32px] shadow-[0_8px_32px_rgba(0,0,0,0.03)] p-8 border border-white">
-      <div className="flex items-start justify-between gap-4 mb-5">
-        <div>
-          <h3 className="text-[17px] font-bold text-[var(--color-on-background)] flex items-center gap-3">
-            <span className="material-symbols-outlined text-[20px] text-[var(--color-primary)]">{icon}</span>
-            {title}
-          </h3>
-          {subtitle && <p className="text-[13px] text-[var(--color-outline)] font-medium mt-1">{subtitle}</p>}
-        </div>
-        {right}
-      </div>
+    <Panel id={id} className="p-7 scroll-mt-28">
+      <PanelHeader icon={icon} title={title} subtitle={subtitle} right={right} />
       {children}
-    </div>
+    </Panel>
   );
 }
 
 export function StatusBadge({ status }: { status: string }) {
   const s = STATUS[status] ?? STATUS.stable;
   return (
-    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold uppercase tracking-wide bg-white border"
+    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase tracking-wide bg-white border"
       style={{ borderColor: s.color, color: "var(--color-on-background)" }}>
       <span className="material-symbols-outlined text-[14px]" style={{ color: s.color }}>{s.icon}</span>
       {s.label}
@@ -83,14 +77,28 @@ export interface SchemaEntry {
 }
 
 export interface Results {
-  experiment: { status: string; best_model: string; metric: string; task_type: string; target_column: string };
-  profile: { target: string; task_type: string; datetime?: string[]; text?: string[] } | null;
+  experiment: {
+    id: string; status: string; best_model: string; metric: string; task_type: string; target_column: string; objective: string;
+    score: number | null; holdout_score: number | null; n_rows: number; duration_s: number | null; created_at: string;
+  };
+  profile: {
+    target: string; task_type: string; datetime?: string[]; text?: string[]; features: string[]; numeric?: string[];
+    dropped: Record<string, string>; warnings: string[]; n_rows?: number;
+  } | null;
+  leaderboard: { model_name: string; score: number | null; cv_std: number | null; fit_seconds: number; status: string; metric?: string; error?: string }[] | null;
+  explainability: { features: { feature: string; importance: number; std: number }[]; method?: string } | null;
+  config: { options?: { feature_engineering: boolean; ensembles: boolean; search: string } } | null;
   tuning: {
     model_name: string; metric: string; cv_score: number; single_model_cv_score?: number; best_single_model?: string;
     ensembles?: { model_name: string; kind: string; cv_mean: number; cv_std: number; fit_seconds: number; selected: boolean }[];
     class_weighted?: boolean; threshold?: number | null; threshold_objective?: string | null;
+    n_trials?: number; n_pruned?: number; improved?: boolean; baseline_cv_score?: number; history?: number[];
+    best_parameters?: Record<string, unknown>; search_method?: string;
   } | null;
-  holdout: Record<string, unknown> & { confusion_matrix?: { labels: string[] | null; matrix: number[][] } } | null;
+  holdout: Record<string, unknown> & {
+    confusion_matrix?: { labels: string[] | null; matrix: number[][] };
+    baseline?: { metric: string; dummy: number; model: number; strategy?: string };
+  } | null;
   evaluation: Evaluation | null;
   feature_engineering: FeatureReport | null;
   schema: Record<string, SchemaEntry> | null;

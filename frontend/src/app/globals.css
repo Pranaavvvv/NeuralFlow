@@ -177,3 +177,5 @@ body {
 html {
   scroll-behavior: smooth;
 }
+.tabular-nums { font-variant-numeric: tabular-nums; }
+::selection { background: rgba(212,175,55,0.28); }

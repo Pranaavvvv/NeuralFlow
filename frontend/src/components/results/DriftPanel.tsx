@@ -61,11 +61,11 @@ export default function DriftPanel({ sessionId }: { sessionId: string }) {
         <div className="flex gap-2 shrink-0">
           <input ref={fileRef} type="file" accept=".csv" className="hidden" onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
           <button disabled={busy} onClick={() => fileRef.current?.click()}
-            className="bg-black text-white px-4 py-2 rounded-full text-[13px] font-bold disabled:opacity-50 flex items-center gap-1">
+            className="bg-black text-white px-4 py-2 rounded-lg text-[13px] font-bold disabled:opacity-50 flex items-center gap-1">
             <span className="material-symbols-outlined text-[16px]">upload_file</span>Check a CSV batch
           </button>
           <button disabled={busy} onClick={() => run(() => fetch(`${API_BASE_URL}/api/v1/drift/${sessionId}`))}
-            className="bg-white border border-[var(--color-outline-variant)] px-4 py-2 rounded-full text-[13px] font-bold disabled:opacity-50">
+            className="bg-white border border-[var(--color-outline-variant)] px-4 py-2 rounded-lg text-[13px] font-bold disabled:opacity-50">
             Served traffic
           </button>
         </div>
@@ -73,7 +73,7 @@ export default function DriftPanel({ sessionId }: { sessionId: string }) {
       {busy && <div className="text-[13px] text-[var(--color-outline)] font-semibold">Comparing distributions…</div>}
       {error && <div className="text-[13px] text-[var(--color-error)] font-semibold">{error}</div>}
       {!report && !busy && !error && (
-        <div className="text-[13px] text-[var(--color-outline)] font-medium border-2 border-dashed border-[var(--color-outline-variant)]/50 rounded-2xl p-6 text-center">
+        <div className="text-[13px] text-[var(--color-outline)] font-medium border-2 border-dashed border-[var(--color-outline-variant)]/50 rounded-lg p-6 text-center">
           Upload this week&apos;s data (no target column needed), or check the rows sent to the predict API.
         </div>
       )}
@@ -86,7 +86,7 @@ export default function DriftPanel({ sessionId }: { sessionId: string }) {
             </span>
           </div>
           {report.prediction && (
-            <div className="bg-white/70 rounded-2xl p-4 border border-[var(--color-outline-variant)]/30 text-[13px]">
+            <div className="bg-white/70 rounded-lg p-4 border border-[var(--color-outline-variant)]/30 text-[13px]">
               <div className="flex items-center gap-3 mb-2">
                 <b>Prediction drift</b> <span className="font-mono">PSI {report.prediction.psi}</span> <StatusBadge status={report.prediction.severity} />
               </div>

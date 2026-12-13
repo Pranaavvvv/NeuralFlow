@@ -83,7 +83,7 @@ export default function ModelLab({ sessionId, schema, taskType, initialRow }: {
   return (
     <Card icon="science" title="Try the model: explain & what-if"
       subtitle="Edit any field: the prediction, its Shapley explanation and the what-if curve update live."
-      right={changed ? <button onClick={() => setRow(initialRow)} className="text-[13px] font-bold px-4 py-2 rounded-full bg-white border border-[var(--color-outline-variant)]">Reset row</button> : null}>
+      right={changed ? <button onClick={() => setRow(initialRow)} className="text-[13px] font-bold px-4 py-2 rounded-lg bg-white border border-[var(--color-outline-variant)]">Reset row</button> : null}>
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-8">
         {/* Inputs */}
         <div className="xl:col-span-3 grid grid-cols-2 xl:grid-cols-1 gap-3 max-h-[640px] overflow-y-auto pr-2 custom-scrollbar">
@@ -114,7 +114,7 @@ export default function ModelLab({ sessionId, schema, taskType, initialRow }: {
 
         {/* Prediction + explanation */}
         <div className="xl:col-span-5 flex flex-col gap-4">
-          <div className="bg-white/70 rounded-2xl p-5 border border-[var(--color-outline-variant)]/30">
+          <div className="bg-white/70 rounded-lg p-5 border border-[var(--color-outline-variant)]/30">
             <div className="text-[11px] uppercase tracking-wide font-bold text-[var(--color-outline)]">Prediction</div>
             {exp ? (
               <>
@@ -159,7 +159,7 @@ export default function ModelLab({ sessionId, schema, taskType, initialRow }: {
                 Starts from the average {exp.output} ({show(exp.base_value)}); the bars add up to this row&apos;s value ({show(exp.prediction_value)}).
               </p>
               {exp.narrative && (
-                <div className="mt-3 p-4 rounded-2xl bg-[var(--color-surface-container)] text-[13px] leading-relaxed font-medium text-[var(--color-on-surface-variant)]">
+                <div className="mt-3 p-4 rounded-lg bg-[var(--color-surface-container)] text-[13px] leading-relaxed font-medium text-[var(--color-on-surface-variant)]">
                   <span className="material-symbols-outlined text-[16px] align-middle mr-1 text-[var(--color-primary)]">
                     {exp.narrative_source === "llm" ? "auto_awesome" : "notes"}
                   </span>

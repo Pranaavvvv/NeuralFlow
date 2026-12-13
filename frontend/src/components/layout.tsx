@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useState, useEffect } from "react";
 import { motion } from "framer-motion";
 import { API_BASE_URL } from "../config";
+import { useToast } from "./ui";
 
 export function SideNavBar() {
   const pathname = usePathname();
@@ -22,14 +23,14 @@ export function SideNavBar() {
       initial={{ x: -100, y: "-50%" }}
       animate={{ x: 0, y: "-50%" }}
       transition={{ type: "spring", stiffness: 100, damping: 20 }}
-      className="fixed left-4 top-1/2 z-50 flex flex-col items-center gap-4 bg-[var(--color-surface-container-low)]/80 p-3 rounded-[32px] border border-[var(--color-outline-variant)]/30 backdrop-blur-xl shadow-glass"
+      className="fixed left-4 top-1/2 z-50 flex flex-col items-center gap-4 bg-[var(--color-surface-container-low)]/80 p-3 rounded-xl border border-[var(--color-outline-variant)]/30 backdrop-blur-xl shadow-glass"
     >
       {/* ── Logo ── */}
       <Link href="/" className="mb-4 hover:opacity-80 transition-opacity z-10 group relative">
         <motion.div 
           whileHover={{ rotate: 180 }}
           transition={{ duration: 0.4 }}
-          className="w-10 h-10 rounded-2xl bg-gradient-to-br from-[var(--color-primary)] to-[var(--color-primary-fixed-dim)] flex items-center justify-center shadow-md"
+          className="w-10 h-10 rounded-lg bg-gradient-to-br from-[var(--color-primary)] to-[var(--color-primary-fixed-dim)] flex items-center justify-center shadow-md"
         >
           <span className="material-symbols-outlined text-[var(--color-on-primary)] icon-fill text-xl">
             hub
@@ -80,13 +81,13 @@ export function SideNavBar() {
 
       {/* ── Profile & Actions ── */}
       <div className="flex flex-col items-center gap-3 z-10">
-        <motion.button whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} className="w-10 h-10 text-[var(--color-on-surface-variant)] hover:text-[var(--color-primary)] transition-colors rounded-full hover:bg-[var(--color-surface-container)] flex items-center justify-center relative group">
-          <span className="material-symbols-outlined text-xl">terminal</span>
+        <motion.a href={`${API_BASE_URL}/docs`} target="_blank" rel="noreferrer" whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} className="w-10 h-10 text-[var(--color-on-surface-variant)] hover:text-[var(--color-primary)] transition-colors rounded-lg hover:bg-[var(--color-surface-container)] flex items-center justify-center relative group">
+          <span className="material-symbols-outlined text-xl">api</span>
           <div className="absolute left-[calc(100%+16px)] px-3 py-1.5 bg-[var(--color-on-surface)] text-white text-[12px] font-bold rounded-lg opacity-0 -translate-x-2 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-300 pointer-events-none whitespace-nowrap shadow-xl z-50">
-            Terminal
+            API docs
             <div className="absolute top-1/2 -left-1 -translate-y-1/2 w-2 h-2 bg-[var(--color-on-surface)] rotate-45"></div>
           </div>
-        </motion.button>
+        </motion.a>
         <motion.div whileHover={{ scale: 1.05 }} className="relative group cursor-pointer">
           <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[var(--color-primary)] to-[var(--color-secondary)] overflow-hidden flex items-center justify-center shadow-inner">
             <span className="text-[var(--color-on-primary)] text-sm font-bold tracking-wider">NF</span>
@@ -104,6 +105,7 @@ export function SideNavBar() {
 
 export function Footer() {
   const [config, setConfig] = useState({ version: "v...", llm_enabled: false });
+  const toast = useToast();
 
   useEffect(() => {
     fetch(`${API_BASE_URL}/api/v1/system/config`)
@@ -137,7 +139,7 @@ export function Footer() {
             localStorage.removeItem("neuralflow_currentPhase");
             window.location.href = '/';
           }}
-          className="text-[var(--color-primary)] text-[12px] tracking-[0.05em] font-bold hover:brightness-110 transition-all flex items-center gap-1.5 bg-[var(--color-primary)]/10 px-3 py-1 rounded-full border border-[var(--color-primary)]/20"
+          className="text-[var(--color-primary)] text-[12px] tracking-[0.05em] font-bold hover:brightness-110 transition-all flex items-center gap-1.5 bg-[var(--color-primary)]/10 px-3 py-1 rounded-lg border border-[var(--color-primary)]/20"
         >
           <span className="material-symbols-outlined text-[16px]">restart_alt</span>
           New Project
@@ -148,10 +150,10 @@ export function Footer() {
           title="Cancel the active run (it stops at the next model or Optuna trial)"
           onClick={async () => {
             const sid = localStorage.getItem("neuralflow_sessionId");
-            if (!sid) return;
+            if (!sid) { toast({ tone: "info", title: "No active run" }); return; }
             const res = await fetch(`${API_BASE_URL}/api/v1/stop/${sid}`, { method: "POST" }).catch(() => null);
             const body = res ? await res.json().catch(() => ({})) : {};
-            alert(body.message ?? "Could not reach the API");
+            toast({ tone: res?.ok ? "info" : "error", title: res?.ok ? "Stop requested" : "Stop failed", body: body.message ?? body.detail ?? "Could not reach the API" });
           }}
           className="text-[var(--color-error)] font-bold uppercase text-[11px] tracking-[0.05em] hover:text-[#ff4d4d] transition-colors flex items-center gap-1 group"
         >
