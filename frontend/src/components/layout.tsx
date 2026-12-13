@@ -42,6 +42,7 @@ export function SideNavBar() {
           {[
             { href: "/", label: "Overview", icon: "dashboard" },
             { href: "/experiments", label: "Experiments", icon: "science" },
+            { href: "/compare", label: "Compare", icon: "compare_arrows" },
             { href: "/models", label: "Registry", icon: "inventory_2" },
             { href: "/infrastructure", label: "Infra", icon: "account_tree" },
           ].map((link) => {

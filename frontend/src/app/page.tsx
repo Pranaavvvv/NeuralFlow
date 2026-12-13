@@ -2,7 +2,12 @@
 
 import { API_BASE_URL, WS_BASE_URL } from "@/config";
 import { useState, useEffect, useRef } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import DecisionsPanel from "@/components/results/DecisionsPanel";
+import DriftPanel from "@/components/results/DriftPanel";
+import EvaluationPanel from "@/components/results/EvaluationPanel";
+import ModelLab from "@/components/results/ModelLab";
+import type { Results, Row } from "@/components/results/shared";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from "recharts";
 import ReactMarkdown from "react-markdown";
 import { motion, AnimatePresence } from "framer-motion";
@@ -35,7 +40,7 @@ interface LeaderboardModel {
 type PreviewRow = Record<string, string | number | boolean | null>;
 
 // Must match backend/app/models.py PHASES. Terminal: Completed | Failed | Cancelled.
-const PHASES = ["Queued", "Ingestion", "Profiling", "Training", "Tuning", "Evaluation", "Reporting", "Completed"];
+const PHASES = ["Queued", "Ingestion", "Profiling", "Engineering", "Training", "Tuning", "Evaluation", "Reporting", "Completed"];
 const TERMINAL = ["Completed", "Failed", "Cancelled"];
 const METRICS = [
   { value: "", label: "Auto metric" },
@@ -66,8 +71,8 @@ export default function HomePage() {
   const [uploadedColumns, setUploadedColumns] = useState<string[]>([]);
   const [lastActivePhase, setLastActivePhase] = useState("Queued");
   const [isStopping, setIsStopping] = useState(false);
-  const [predictInput, setPredictInput] = useState("");
-  const [predictOutput, setPredictOutput] = useState<string | null>(null);
+  const [labRow, setLabRow] = useState<Row | null>(null);
+  const queryClient = useQueryClient();
 
   // Data Integration States
   const [fileSessionId, setFileSessionId] = useState<string | null>(null);
@@ -186,26 +191,20 @@ export default function HomePage() {
         if (!d?.rows?.length) return;
         const row = { ...d.rows[0] };
         if (detail.profile?.target) delete row[detail.profile.target];
-        setPredictInput(JSON.stringify(row, null, 2));
+        setLabRow(row);
       })
       .catch(() => {});
   }, [currentPhase, sessionId, detail]);
 
-  const handlePredict = async () => {
-    if (!sessionId) return;
-    try {
-      const row = JSON.parse(predictInput);
-      const res = await fetch(`${API_BASE_URL}/api/v1/predict/${sessionId}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rows: [row] }),
-      });
-      const data = await res.json();
-      setPredictOutput(JSON.stringify(res.ok ? { prediction: data.predictions[0], probabilities: data.probabilities?.[0] } : data, null, 2));
-    } catch (e) {
-      setPredictOutput(`Invalid JSON: ${(e as Error).message}`);
-    }
-  };
+  // Curves, feature-agent log, serving threshold and input schema for the result panels
+  const { data: results } = useQuery<Results | null>({
+    queryKey: ["results", sessionId],
+    queryFn: async () => {
+      const res = await fetch(`${API_BASE_URL}/api/v1/results/${sessionId}`);
+      return res.ok ? res.json() : null;
+    },
+    enabled: currentPhase === "Completed" && !!sessionId,
+  });
 
   // React Query for Insights
   const { data: insights = [] } = useQuery({
@@ -243,7 +242,7 @@ export default function HomePage() {
     setLogs([{ time: new Date().toLocaleTimeString('en-US', { hour12: false }), type: "INFO", msg: `Initializing execution for goal: "${goal}"` }]);
     setCurrentPhase("Queued");
     setLastActivePhase("Queued");
-    setPredictOutput(null);
+    setLabRow(null);
 
     try {
       const res = await fetch(`${API_BASE_URL}/api/v1/orchestrate`, {
@@ -519,7 +518,7 @@ export default function HomePage() {
                     <motion.div 
                       className="absolute left-[38px] top-8 w-[3px] bg-gradient-to-b from-[var(--color-primary)] to-[var(--color-primary-fixed-dim)] -translate-x-1/2 z-0 rounded-full shadow-[0_0_12px_rgba(212,175,55,0.6)] origin-top"
                       initial={{ height: 0 }}
-                      animate={{ height: `${Math.max(0, (PHASES.indexOf(TERMINAL.includes(currentPhase) && currentPhase !== "Completed" ? lastActivePhase : currentPhase) - 1) * (100 / 5))}%` }}
+                      animate={{ height: `${Math.max(0, (PHASES.indexOf(TERMINAL.includes(currentPhase) && currentPhase !== "Completed" ? lastActivePhase : currentPhase) - 1) * (100 / 6))}%` }}
                       transition={{ duration: 0.8, ease: "easeInOut" }}
                     />
 
@@ -527,10 +526,11 @@ export default function HomePage() {
                     <div className="flex flex-col justify-between h-full w-full relative z-10 gap-8">
                       {[
                         { icon: "database", label: "Ingestion", desc: "Upload or LLM-generated data" },
-                        { icon: "fact_check", label: "Profiling", desc: "Target, types, leakage checks" },
+                        { icon: "fact_check", label: "Profiling", desc: "Target, types, dates, text, leakage" },
+                        { icon: "auto_fix_high", label: "Engineering", desc: "AI proposes features, CV decides" },
                         { icon: "psychology", label: "Training", desc: "K-fold CV across 10 model families" },
-                        { icon: "tune", label: "Tuning", desc: "Optuna TPE with pruning" },
-                        { icon: "insights", label: "Evaluation", desc: "Holdout vs. baseline" },
+                        { icon: "tune", label: "Tuning", desc: "Optuna TPE, pruning, ensembles" },
+                        { icon: "insights", label: "Evaluation", desc: "Holdout, threshold, curves" },
                         { icon: "description", label: "Reporting", desc: "Model card & summary" },
                       ].map((node, i) => {
                         const halted = currentPhase === "Failed" || currentPhase === "Cancelled";
@@ -752,29 +752,17 @@ export default function HomePage() {
                       </div>
                     </div>
 
-                    {/* Prediction playground: the saved artifact is the full preprocessing + model pipeline */}
-                    {sessionId && predictInput && (
-                      <div className="bg-white/50 backdrop-blur-xl rounded-[32px] shadow-[0_8px_32px_rgba(0,0,0,0.03)] p-8 border border-white">
-                        <h3 className="text-[17px] font-bold text-[var(--color-on-background)] mb-1 flex items-center gap-3">
-                          <span className="material-symbols-outlined text-[20px] text-[var(--color-primary)]">play_circle</span>
-                          Try the model
-                        </h3>
-                        <p className="text-[13px] text-[var(--color-outline)] font-medium mb-4">
-                          Edit a raw row and score it live via <code>POST /api/v1/predict/{sessionId.slice(0, 8)}…</code>. Missing fields and unseen categories are handled by the pipeline.
-                        </p>
-                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                          <textarea
-                            value={predictInput}
-                            onChange={(e) => setPredictInput(e.target.value)}
-                            spellCheck={false}
-                            className="font-mono text-[13px] h-56 p-4 rounded-2xl bg-[#0d0e12] text-white/90 border border-white/10 focus:outline-none"
-                          />
-                          <div className="flex flex-col gap-3">
-                            <button onClick={handlePredict} className="bg-black text-white px-6 py-3 rounded-full text-[14px] font-bold self-start">Predict</button>
-                            <pre className="font-mono text-[13px] flex-1 p-4 rounded-2xl bg-[var(--color-surface-container)] overflow-auto">{predictOutput ?? "// prediction appears here"}</pre>
-                          </div>
-                        </div>
-                      </div>
+                    {results && sessionId && (
+                      <>
+                        <DecisionsPanel results={results} />
+                        <EvaluationPanel sessionId={sessionId} results={results}
+                          onChanged={() => queryClient.invalidateQueries({ queryKey: ["results", sessionId] })} />
+                        {labRow && results.schema && results.experiment.task_type !== "clustering" && (
+                          <ModelLab key={sessionId} sessionId={sessionId} schema={results.schema}
+                            taskType={results.experiment.task_type} initialRow={labRow} />
+                        )}
+                        {results.schema && <DriftPanel sessionId={sessionId} />}
+                      </>
                     )}
 
                     {/* Download Actions Horizontal Bar */}
@@ -786,7 +774,7 @@ export default function HomePage() {
                            </div>
                            <div>
                              <h4 className="text-[15px] font-bold text-[var(--color-on-background)]">Synthesis Complete</h4>
-                             <p className="text-[13px] text-[var(--color-outline)] font-medium">Export the final models and dataset.</p>
+                             <p className="text-[13px] text-[var(--color-outline)] font-medium">Export a ready-to-run service (Docker + API + CLI), the raw model, or the reports.</p>
                            </div>
                         </div>
                         <div className="flex gap-4">
@@ -810,14 +798,25 @@ export default function HomePage() {
                             Model card & reports
                           </motion.a>
                           <motion.a 
-                            whileHover={{ scale: 1.05, boxShadow: "0 8px 24px rgba(0,0,0,0.15)" }}
+                            whileHover={{ scale: 1.05 }}
                             whileTap={{ scale: 0.95 }}
                             href={`${API_BASE_URL}/api/v1/download/model/${sessionId}`}
                             download
-                            className="bg-black text-white hover:bg-gray-900 px-8 py-3.5 rounded-full text-[14px] font-bold transition-all shadow-md flex items-center gap-2"
+                            className="bg-white hover:bg-gray-50 border border-[var(--color-outline-variant)] text-[var(--color-on-surface)] px-6 py-3.5 rounded-full text-[14px] font-bold transition-colors shadow-sm flex items-center gap-2"
                           >
                             <span className="material-symbols-outlined text-[18px]">download</span>
-                            Download Model
+                            model.joblib
+                          </motion.a>
+                          <motion.a 
+                            whileHover={{ scale: 1.05, boxShadow: "0 8px 24px rgba(0,0,0,0.15)" }}
+                            whileTap={{ scale: 0.95 }}
+                            href={`${API_BASE_URL}/api/v1/export/${sessionId}`}
+                            download
+                            title="Model + FastAPI server + CLI + Dockerfile + pinned requirements"
+                            className="bg-black text-white hover:bg-gray-900 px-8 py-3.5 rounded-full text-[14px] font-bold transition-all shadow-md flex items-center gap-2"
+                          >
+                            <span className="material-symbols-outlined text-[18px]">deployed_code</span>
+                            Export deployable package
                           </motion.a>
                         </div>
                       </div>
