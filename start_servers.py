@@ -1,46 +1,33 @@
-import subprocess
-import os
-import time
+"""Local dev launcher: starts the Celery worker, the API and the Next.js UI in separate windows.
 
-def start_process_in_new_window(command, cwd=None, title=""):
-    """
-    Starts a command in a new command prompt window.
-    Only works on Windows.
-    """
-    full_command = f'start "{title}" cmd /k "{command}"'
-    subprocess.Popen(full_command, shell=True, cwd=cwd)
+Requires Redis on localhost:6379 (e.g. `docker run -p 6379:6379 -d redis:7-alpine`).
+For everything in containers use `docker compose up --build` instead.
+"""
+import os
+import platform
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+IS_WINDOWS = platform.system() == "Windows"
+
+SERVICES = [
+    ("NeuralFlow worker",
+     f'"{sys.executable}" -m celery -A backend.app.celery_app worker --loglevel=info' + (" -P solo" if IS_WINDOWS else ""), ROOT),
+    ("NeuralFlow API", f'"{sys.executable}" -m uvicorn backend.app.main:app --reload --port 8000', ROOT),
+    ("NeuralFlow UI", "npm run dev", os.path.join(ROOT, "frontend")),
+]
+
+
+def launch(title: str, command: str, cwd: str) -> None:
+    if IS_WINDOWS:
+        subprocess.Popen(f'start "{title}" cmd /k {command}', shell=True, cwd=cwd)
+    else:
+        subprocess.Popen(command, shell=True, cwd=cwd)
+
 
 if __name__ == "__main__":
-    root_dir = os.path.dirname(os.path.abspath(__file__))
-    frontend_dir = os.path.join(root_dir, "frontend")
-
-    print("🚀 Starting NeuralFlow Services...")
-    print("Ensure Redis is already running on port 6379!")
-    time.sleep(2)
-
-    # 1. Start Celery Worker
-    print("Starting Celery Worker...")
-    start_process_in_new_window(
-        "celery -A backend.app.celery_app worker --loglevel=info -P solo",
-        cwd=root_dir,
-        title="Celery Worker"
-    )
-
-    # 2. Start FastAPI Backend
-    print("Starting FastAPI Backend...")
-    start_process_in_new_window(
-        "uvicorn backend.app.main:app --reload --port 8000",
-        cwd=root_dir,
-        title="FastAPI Backend"
-    )
-
-    # 3. Start Next.js Frontend
-    print("Starting Next.js Frontend...")
-    start_process_in_new_window(
-        "npm run dev",
-        cwd=frontend_dir,
-        title="Next.js Frontend"
-    )
-
-    print("✅ All services have been started in new windows.")
-    print("You can close this window now. The servers will keep running in their own windows.")
+    for title, command, cwd in SERVICES:
+        print(f"Starting {title}...")
+        launch(title, command, cwd)
+    print("API: http://localhost:8000/docs   UI: http://localhost:3000")
