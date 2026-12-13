@@ -1,35 +1,53 @@
-from typing import TypedDict, Optional, List, Dict, Any
-from pydantic import BaseModel
+from typing import Any, TypedDict
 
-class PipelineState(TypedDict):
-    task_id: str
+from pydantic import BaseModel, Field
+
+
+class PipelineState(TypedDict, total=False):
     session_id: str
     prompt: str
-    target_metric: str
-    
-    # Paths
-    dataset_path: Optional[str]
-    clean_dataset_path: Optional[str]
-    feature_engineered_path: Optional[str]
-    leaderboard_path: Optional[str]
-    tuned_model_path: Optional[str]
-    feature_report_path: Optional[str]
-    tuning_report_path: Optional[str]
-    explainability_path: Optional[str]
-    recommendation_path: Optional[str]
-    
-    # Memory / Outputs
-    model_results: List[Dict[str, Any]]
-    best_model_name: Optional[str]
-    task_type: Optional[str] # "classification" | "regression"
-    target_column: Optional[str]
-    
+    target_metric: str | None
+    target_hint: str | None
+
+    # Ingestion (with self-correcting retries for LLM-generated data)
+    dataset_path: str | None
+    generation_attempts: int
+    generation_feedback: str | None
+    data_source: str | None  # "upload" | "synthetic"
+
+    # Profiling
+    task_type: str | None  # classification | regression | clustering
+    target_column: str | None
+    intent_source: str | None  # "llm" | "heuristic" | "user"
+    profile: dict[str, Any]
+
+    # Training results
+    best_model_name: str | None
+    metric: str | None
+    cv_score: float | None
+    holdout: dict[str, Any]
+    n_rows: int
+
     # Meta
+    started_at: float
     current_phase: str
-    logs: List[str]
-    error: Optional[str]
+    error: str | None
+    failed_node: str | None
+    cancelled: bool
+
 
 class OrchestrateRequest(BaseModel):
-    prompt: str
-    target_metric: str = "accuracy"
-    session_id: Optional[str] = None
+    prompt: str = Field(min_length=3, max_length=4000)
+    target_metric: str | None = Field(
+        default=None, description="accuracy | balanced_accuracy | f1 | roc_auc | r2 | rmse | mae (auto if omitted)"
+    )
+    target_column: str | None = Field(default=None, description="Skip intent detection and use this column")
+    session_id: str | None = None
+
+
+class PredictRequest(BaseModel):
+    rows: list[dict[str, Any]] = Field(min_length=1, max_length=10_000)
+
+
+# Phases streamed to the UI, in order. Terminal states: Completed | Failed | Cancelled.
+PHASES = ["Queued", "Ingestion", "Profiling", "Training", "Tuning", "Evaluation", "Reporting", "Completed"]

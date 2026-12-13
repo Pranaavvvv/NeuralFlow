@@ -1,83 +1,140 @@
-import logging
-from langgraph.graph import StateGraph, END
+"""LangGraph orchestration.
+
+    ingest ──(retry with error feedback, up to N)──┐
+      │  ▲───────────────────────────────────────────┘
+      ▼
+    profile_data ──► train_supervised ─┐
+       └───────────► train_clustering ─┴─► report ──► finalize ──► END
+       (any node: exception or user cancel ──► halt ──► END)
+
+Every node is wrapped so that an exception, or a user cancel, routes to a single terminal
+handler that records the outcome in the DB and on the event stream. No run is ever left
+"running" in the registry.
+"""
+from __future__ import annotations
+
+import time
+import traceback
+from collections.abc import Callable
+
+from langgraph.graph import END, StateGraph
+
+from backend.app.config import MAX_GENERATION_ATTEMPTS
+from backend.app.database import update_experiment
+from backend.app.logger import get_logger
+from backend.app.ml.engine import Cancelled
 from backend.app.models import PipelineState
-from backend.app.telemetry import publish_event, publish_phase
+from backend.app.telemetry import is_cancelled, publish_event, publish_log, publish_phase
+from backend.app.workflow.nodes.ingest import ingest_node
+from backend.app.workflow.nodes.profile import profile_node
+from backend.app.workflow.nodes.report import finalize_node, report_node
+from backend.app.workflow.nodes.train import train_clustering_node, train_supervised_node
 
-from .nodes.dataset_generation import dataset_generation_node
-from .nodes.data_cleaning import data_cleaning_node
-from .nodes.feature_engineering import feature_engineering_node
-from .nodes.model_selection import model_selection_node
-from .nodes.hyperparameter_tuning import hyperparameter_tuning_node
-from .nodes.evaluation import evaluation_node
-from .nodes.recommendation import recommendation_node
-from .nodes.artifact_generation import artifact_generation_node
+logger = get_logger(__name__)
 
-logger = logging.getLogger(__name__)
+Node = Callable[[PipelineState], dict]
+
+
+def guarded(name: str, phase: str | None, fn: Node) -> Node:
+    def run(state: PipelineState) -> dict:
+        sid = state["session_id"]
+        if is_cancelled(sid):
+            return {"cancelled": True, "failed_node": name}
+        if phase:
+            publish_phase(sid, phase)
+        try:
+            return fn(state)
+        except Cancelled:
+            return {"cancelled": True, "failed_node": name}
+        except Exception as e:
+            logger.error(f"{name} failed: {e}\n{traceback.format_exc()}")
+            publish_log(sid, f"{name} failed: {type(e).__name__}: {e}")
+            return {"error": f"{type(e).__name__}: {e}", "failed_node": name}
+
+    run.__name__ = name
+    return run
+
+
+def _halted(state: PipelineState) -> bool:
+    return bool(state.get("error") or state.get("cancelled"))
+
+
+def after_ingest(state: PipelineState) -> str:
+    if _halted(state):
+        return "halt"
+    if state.get("dataset_path"):
+        return "profile"
+    if state.get("generation_attempts", 0) < MAX_GENERATION_ATTEMPTS:
+        return "retry"
+    return "give_up"
+
+
+def after_profile(state: PipelineState) -> str:
+    if _halted(state):
+        return "halt"
+    return "clustering" if state.get("task_type") == "clustering" else "supervised"
+
+
+def next_or_halt(nxt: str) -> Callable[[PipelineState], str]:
+    return lambda state: "halt" if _halted(state) else nxt
+
+
+def halt_node(state: PipelineState) -> dict:
+    sid = state["session_id"]
+    duration = round(time.time() - state.get("started_at", time.time()), 1)
+    if state.get("cancelled"):
+        publish_event(sid, "System", "CANCELLED", f"Stopped by user during {state.get('failed_node')}")
+        publish_phase(sid, "Cancelled")
+        update_experiment(sid, status="cancelled", duration_s=duration)
+        return {"current_phase": "Cancelled"}
+    error = state.get("error") or (
+        f"Could not generate a usable dataset after {state.get('generation_attempts')} attempts: "
+        f"{(state.get('generation_feedback') or '')[:300]}"
+    )
+    publish_event(sid, state.get("failed_node") or "System", "FAILED", error)
+    publish_phase(sid, "Failed")
+    update_experiment(sid, status="failed", error=error[:2000], duration_s=duration)
+    return {"current_phase": "Failed", "error": error}
+
 
 def build_graph():
-    workflow = StateGraph(PipelineState)
-    
-    # Add Nodes
-    workflow.add_node("dataset_generation", dataset_generation_node)
-    workflow.add_node("data_cleaning", data_cleaning_node)
-    workflow.add_node("feature_engineering", feature_engineering_node)
-    workflow.add_node("model_selection", model_selection_node)
-    workflow.add_node("hyperparameter_tuning", hyperparameter_tuning_node)
-    workflow.add_node("evaluation", evaluation_node)
-    workflow.add_node("recommendation", recommendation_node)
-    workflow.add_node("artifact_generation", artifact_generation_node)
-    
-    # Define Edges (Sequential execution)
-    workflow.set_entry_point("dataset_generation")
-    
-    workflow.add_edge("dataset_generation", "data_cleaning")
-    workflow.add_edge("data_cleaning", "feature_engineering")
-    workflow.add_edge("feature_engineering", "model_selection")
-    workflow.add_edge("model_selection", "hyperparameter_tuning")
-    workflow.add_edge("hyperparameter_tuning", "evaluation")
-    workflow.add_edge("evaluation", "recommendation")
-    workflow.add_edge("recommendation", "artifact_generation")
-    workflow.add_edge("artifact_generation", END)
-    
-    return workflow.compile()
+    g = StateGraph(PipelineState)
+    g.add_node("ingest", guarded("Ingestion", "Ingestion", ingest_node))
+    g.add_node("profile_data", guarded("Profiling", "Profiling", profile_node))
+    g.add_node("train_supervised", guarded("Training", None, train_supervised_node))
+    g.add_node("train_clustering", guarded("Training", None, train_clustering_node))
+    g.add_node("report", guarded("Reporting", "Reporting", report_node))
+    g.add_node("finalize", guarded("Finalize", None, finalize_node))
+    g.add_node("halt", halt_node)
+
+    g.set_entry_point("ingest")
+    g.add_conditional_edges("ingest", after_ingest,
+                            {"profile": "profile_data", "retry": "ingest", "give_up": "halt", "halt": "halt"})
+    g.add_conditional_edges("profile_data", after_profile,
+                            {"supervised": "train_supervised", "clustering": "train_clustering", "halt": "halt"})
+    for trainer in ("train_supervised", "train_clustering"):
+        g.add_conditional_edges(trainer, next_or_halt("report"), {"report": "report", "halt": "halt"})
+    g.add_conditional_edges("report", next_or_halt("finalize"), {"finalize": "finalize", "halt": "halt"})
+    g.add_conditional_edges("finalize", next_or_halt("done"), {"done": END, "halt": "halt"})
+    g.add_edge("halt", END)
+    return g.compile()
+
 
 graph = build_graph()
 
-def run_pipeline(session_id: str, prompt: str, target_metric: str = "accuracy"):
-    initial_state = PipelineState(
-        task_id=f"task_{session_id}",
-        session_id=session_id,
-        prompt=prompt,
-        target_metric=target_metric,
-        current_phase="Idle",
-        logs=[],
-        error=None,
-        dataset_path=None,
-        clean_dataset_path=None,
-        feature_engineered_path=None,
-        leaderboard_path=None,
-        tuned_model_path=None,
-        feature_report_path=None,
-        tuning_report_path=None,
-        explainability_path=None,
-        recommendation_path=None,
-        model_results=[],
-        best_model_name=None,
-        task_type=None,
-        target_column=None
+
+def run_pipeline(session_id: str, prompt: str, target_metric: str | None = None,
+                 target_column: str | None = None) -> dict:
+    started = time.time()
+    update_experiment(session_id, status="running")
+    publish_event(session_id, "System", "STARTED", "Pipeline started")
+    state = graph.invoke(
+        {"session_id": session_id, "prompt": prompt, "target_metric": target_metric,
+         "target_hint": target_column, "generation_attempts": 0, "started_at": started},
+        {"recursion_limit": 25},
     )
-    
-    try:
-        # Stream events from LangGraph
-        for s in graph.stream(initial_state):
-            for node_name, state in s.items():
-                if "error" in state and state["error"]:
-                    publish_event(session_id, node_name, "FAILED", state["error"])
-                    publish_phase(session_id, "Failed")
-                    return
-                if "current_phase" in state:
-                    publish_phase(session_id, state["current_phase"])
-    except Exception as e:
-        logger.error(f"Pipeline crashed: {e}")
-        publish_event(session_id, "System", "FAILED", str(e))
-        publish_phase(session_id, "Failed")
+    if state.get("current_phase") == "Completed":
+        update_experiment(session_id, duration_s=round(time.time() - started, 1))
+        publish_phase(session_id, "Completed")
+        publish_event(session_id, "System", "COMPLETED", f"Finished in {time.time() - started:.0f}s")
+    return state
