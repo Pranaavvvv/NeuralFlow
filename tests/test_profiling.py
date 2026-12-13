@@ -55,7 +55,7 @@ def test_detects_post_outcome_column_as_target_leakage():
     })
     p = profile_dataset(df, "machine_failure")
     assert "failure_type" in p.dropped and "leakage" in p.dropped["failure_type"]
-    assert p.dropped["reading_time"].startswith("datetime")
+    assert p.datetime == ["reading_time"]  # dates become calendar features, not dropped
     assert "torque" in p.numeric  # strong but honest feature is kept
 
 
