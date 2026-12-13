@@ -132,3 +132,27 @@ def test_insight_serving_and_monitoring_endpoints(client, churn_df, regression_d
     assert cmp[1]["holdout"]["r2"] > 0.8
     assert client.get(f"/api/v1/compare?ids={sid}").status_code == 422
     assert client.put(f"/api/v1/threshold/{sid2}", json={"threshold": 0.5}).status_code == 422
+
+
+def test_run_options_switch_off_agent_and_ensembles(client, regression_df):
+    sid = _train(client, regression_df, "predict price",
+                 options={"feature_engineering": False, "ensembles": False, "search": "quick"})
+    res = client.get(f"/api/v1/results/{sid}").json()
+    assert res["config"]["options"] == {"feature_engineering": False, "ensembles": False, "search": "quick"}
+    assert res["feature_engineering"] is None and res["tuning"]["ensembles"] == []
+    events = client.get(f"/api/v1/events/{sid}").json()
+    scored = [e["payload"] for e in events if e["type"] == "metric" and e["name"] == "model_scored"]
+    assert scored and scored[-1]["index"] == scored[-1]["total"]  # live leaderboard rows, one per model
+    assert any("Search: quick" in e.get("content", "") for e in events)
+    bad = client.post("/api/v1/orchestrate", json={"prompt": "x y z", "options": {"search": "forever"}})
+    assert bad.status_code == 422
+
+
+def test_bundled_samples_load_like_an_upload(client):
+    samples = client.get("/api/v1/samples").json()
+    assert {s["id"] for s in samples} == {"telco-churn", "predictive-maintenance"}
+    sid = uuid.uuid4().hex
+    r = client.post(f"/api/v1/samples/telco-churn/load/{sid}").json()
+    assert r["target"] == "churn" and "churn" in r["columns"]
+    assert client.get(f"/api/v1/dataset/preview/{sid}?rows=3").json()["rows"]
+    assert client.post(f"/api/v1/samples/nope/load/{sid}").status_code == 404

@@ -253,6 +253,7 @@ def select_models(
     should_cancel: CancelCheck = _never,
     time_budget_s: float = 600,
     factory: ModelFactory | None = None,
+    on_entry: Callable[[dict], None] | None = None,
 ) -> list[LeaderboardEntry]:
     """K-fold CV every candidate on the training split. Failures are recorded, not fatal."""
     factory = factory or ModelFactory(profile, data.y_train)
@@ -278,6 +279,8 @@ def select_models(
             entry = LeaderboardEntry(cand.name, float("nan"), float("nan"), time.monotonic() - t0, "failed", str(e)[:300])
             log(f"{cand.name:<22} failed: {str(e)[:120]}")
         board.append(entry)
+        if on_entry:
+            on_entry(entry.to_dict(metric) | {"index": len(board), "total": len(candidates_for(profile.task_type, len(data.X_train)))})
     ranked = sorted(
         (e for e in board if e.status == "ok"),
         key=lambda e: e.cv_mean, reverse=metric.greater_is_better,
@@ -613,6 +616,7 @@ def run_supervised(
     should_cancel: CancelCheck = _never,
     on_stage: Callable[[str], None] = _noop,
     ensembles: bool = True,
+    on_entry: Callable[[dict], None] | None = None,
 ) -> SupervisedRun:
     from .drift import build_reference
 
@@ -630,7 +634,7 @@ def run_supervised(
         log(f"Using {len(profile.engineered)} engineered feature(s): " + ", ".join(s["name"] for s in profile.engineered))
 
     on_stage("Training")
-    board = select_models(data, profile, metric, log, should_cancel, time_budget_s * 0.45, factory)
+    board = select_models(data, profile, metric, log, should_cancel, time_budget_s * 0.45, factory, on_entry)
     on_stage("Tuning")
     tuned = tune(data, profile, metric, board, tune_top_k, n_trials, time_budget_s * 0.3, log, should_cancel, factory)
     spec, ensemble_results = {"kind": "single", "members": [{"name": tuned.model_name, "params": tuned.params}]}, []

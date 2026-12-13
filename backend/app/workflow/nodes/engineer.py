@@ -17,8 +17,10 @@ NODE = "Engineering"
 
 def engineer_node(state: PipelineState) -> dict:
     sid = state["session_id"]
-    if not FEATURE_ENGINEERING:
-        publish_log(sid, "Feature engineering disabled (FEATURE_ENGINEERING=0).")
+    enabled = (state.get("options") or {}).get("feature_engineering", FEATURE_ENGINEERING)
+    if not enabled:
+        publish_log(sid, "Feature engineering agent switched off for this run.")
+        publish_event(sid, NODE, "SKIPPED", "Feature engineering disabled")
         return {"engineered_features": []}
     publish_event(sid, NODE, "STARTED", "Proposing and validating new features")
     df = pd.read_csv(state["dataset_path"])

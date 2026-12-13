@@ -109,8 +109,19 @@ cp backend/.env.example backend/.env      # optional: add an OpenRouter key
 docker compose up --build                  # UI :3000 · API :8000/docs
 ```
 
-Then upload `examples/telco_churn_sample.csv` and ask *"Predict which customers will churn"*. When it
-finishes, play with the what-if form, and drop `examples/telco_churn_next_month.csv` into the drift panel.
+Then click **Telco customer churn** under the search bar (or drop in your own CSV) and press *Start synthesis*.
+When it finishes, play with the what-if form in the Model lab, and drop `examples/telco_churn_next_month.csv`
+into the drift panel.
+
+**Run options** (the *Run options* button under the goal, or `options` in the API) are per run:
+
+| Option | Default | Effect |
+|---|---|---|
+| AI feature agent | on | Propose engineered features and keep only those that win the paired CV test |
+| Ensembles | on | Cross-validate voting and stacking of the top 3 models |
+| Search depth | balanced | `quick`: 8 Optuna trials on the best model, 5 min budget · `balanced`: server defaults (`OPTUNA_TRIALS`, `TUNE_TOP_K`, `TIME_BUDGET_S`) · `thorough`: 60 trials on the top 3, 30 min |
+
+`FEATURE_ENGINEERING=0` and `ENSEMBLES=0` still work as server-wide defaults for runs that don't say.
 
 Local development (Python 3.11+, Node 22, Redis on :6379):
 
@@ -126,7 +137,8 @@ pytest                                     # no Redis or LLM needed
 | Method | Path | Purpose |
 |---|---|---|
 | `POST` | `/api/v1/upload/{session_id}` | Upload a CSV (validated, size-capped) |
-| `POST` | `/api/v1/orchestrate` | Start a run: `prompt`, optional `target_metric`, `target_column`, `session_id` |
+| `POST` | `/api/v1/orchestrate` | Start a run: `prompt`, optional `target_metric`, `target_column`, `session_id`, `options: {feature_engineering, ensembles, search}` |
+| `GET` `POST` | `/api/v1/samples`, `/api/v1/samples/{id}/load/{session_id}` | Bundled example datasets, loaded into a session as if uploaded |
 | `WS` | `/api/v1/stream/{session_id}` | Live events (history replayed on connect) |
 | `POST` | `/api/v1/stop/{session_id}` | Cooperative cancel |
 | `GET` | `/api/v1/experiments/{session_id}` | Status, profile, leaderboard, tuning, holdout, importance |

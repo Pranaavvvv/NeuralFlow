@@ -16,7 +16,17 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 
 from backend.app import llm, telemetry
 from backend.app.celery_app import celery_app, run_orchestration_task
-from backend.app.config import CORS_ORIGINS, MAX_SERVED_ROWS_LOGGED, MAX_UPLOAD_MB, OPENROUTER_API_KEY, REDIS_URL
+from backend.app.config import (
+    CORS_ORIGINS,
+    EXAMPLES_DIR,
+    MAX_SERVED_ROWS_LOGGED,
+    MAX_UPLOAD_MB,
+    OPENROUTER_API_KEY,
+    OPTUNA_TRIALS,
+    REDIS_URL,
+    TIME_BUDGET_S,
+    TUNE_TOP_K,
+)
 from backend.app.database import (
     create_experiment,
     delete_experiment,
@@ -27,7 +37,7 @@ from backend.app.database import (
     update_experiment,
 )
 from backend.app.ml.registry import METRICS
-from backend.app.models import PHASES, ExplainRequest, OrchestrateRequest, PredictRequest, ThresholdRequest, WhatIfRequest
+from backend.app.models import PHASES, SEARCH_PRESETS, ExplainRequest, OrchestrateRequest, PredictRequest, ThresholdRequest, WhatIfRequest
 from backend.app.paths import InvalidSessionId, artifact, check_session_id, raw_dataset, session_dir
 
 VERSION = "2.1.0"
@@ -85,6 +95,8 @@ async def get_system_config():
         "version": VERSION,
         "llm_enabled": bool(OPENROUTER_API_KEY),
         "metrics": {name: list(m.tasks) for name, m in METRICS.items()},
+        "search_presets": {k: v or {"trials": OPTUNA_TRIALS, "top_k": TUNE_TOP_K, "budget_s": TIME_BUDGET_S}
+                           for k, v in SEARCH_PRESETS.items()},
         "phases": PHASES,
     }
 
@@ -119,6 +131,36 @@ async def get_infrastructure_metrics():
 
 
 # --------------------------------------------------------------------------- runs
+
+SAMPLES = {
+    "telco-churn": {"file": "telco_churn_sample.csv", "title": "Telco customer churn", "target": "churn",
+                    "goal": "Predict which customers will churn", "rows": 1500},
+    "predictive-maintenance": {"file": "predictive_maintenance.csv", "title": "Predictive maintenance",
+                               "target": "Machine_Failure", "goal": "Predict machine failures before they happen",
+                               "rows": 1000},
+}
+
+
+@app.get("/api/v1/samples")
+async def list_samples():
+    return [{"id": k, **{f: v[f] for f in ("title", "target", "goal", "rows")}} for k, v in SAMPLES.items()
+            if os.path.exists(os.path.join(EXAMPLES_DIR, v["file"]))]
+
+
+@app.post("/api/v1/samples/{sample_id}/load/{session_id}")
+async def load_sample(sample_id: str, session_id: str):
+    """Copy a bundled example dataset into a session, exactly as if it had been uploaded."""
+    check_session_id(session_id)
+    sample = SAMPLES.get(sample_id)
+    if not sample:
+        raise HTTPException(404, "Unknown sample")
+    path = raw_dataset(session_id)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    shutil.copyfile(os.path.join(EXAMPLES_DIR, sample["file"]), path)
+    head = pd.read_csv(path, nrows=5)
+    return {"session_id": session_id, "columns": list(head.columns), "file": sample["file"],
+            "target": sample["target"], "goal": sample["goal"]}
+
 
 @app.post("/api/v1/upload/{session_id}")
 async def upload_dataset(session_id: str, file: UploadFile = File(...)):
@@ -158,7 +200,11 @@ async def orchestrate(request: OrchestrateRequest):
     create_experiment(session_id, request.prompt, request.target_metric or "auto")
     await asyncio.to_thread(telemetry.reset_session, session_id)
     telemetry.publish_phase(session_id, "Queued")  # before enqueueing, or a fast worker could overtake it
-    task = run_orchestration_task.delay(session_id, request.prompt, request.target_metric, request.target_column)
+    options = request.options.model_dump()
+    with open(artifact(session_id, "run_config.json"), "w", encoding="utf-8") as f:
+        json.dump({"prompt": request.prompt, "target_metric": request.target_metric,
+                   "target_column": request.target_column, "options": options}, f)
+    task = run_orchestration_task.delay(session_id, request.prompt, request.target_metric, request.target_column, options)
     return {"session_id": session_id, "task_id": task.id}
 
 
@@ -483,7 +529,8 @@ async def get_results(session_id: str):
     out = {"experiment": exp}
     for key, name in [("profile", "profile.json"), ("leaderboard", "leaderboard.json"), ("tuning", "tuning_report.json"),
                       ("holdout", "holdout.json"), ("evaluation", "evaluation.json"),
-                      ("feature_engineering", "feature_engineering.json"), ("explainability", "explainability.json")]:
+                      ("feature_engineering", "feature_engineering.json"), ("explainability", "explainability.json"),
+                      ("config", "run_config.json")]:
         out[key] = _maybe(session_id, name)
     try:
         bundle = _bundle(session_id)

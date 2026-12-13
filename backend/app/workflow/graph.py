@@ -127,13 +127,13 @@ graph = build_graph()
 
 
 def run_pipeline(session_id: str, prompt: str, target_metric: str | None = None,
-                 target_column: str | None = None) -> dict:
+                 target_column: str | None = None, options: dict | None = None) -> dict:
     started = time.time()
     update_experiment(session_id, status="running")
     publish_event(session_id, "System", "STARTED", "Pipeline started")
     state = graph.invoke(
         {"session_id": session_id, "prompt": prompt, "target_metric": target_metric,
-         "target_hint": target_column, "generation_attempts": 0, "started_at": started},
+         "target_hint": target_column, "generation_attempts": 0, "started_at": started, "options": options or {}},
         {"recursion_limit": 25},
     )
     if state.get("current_phase") == "Completed":

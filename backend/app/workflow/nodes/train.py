@@ -7,7 +7,7 @@ import pandas as pd
 from backend.app.config import ENSEMBLES, OPTUNA_TRIALS, TIME_BUDGET_S, TUNE_TOP_K
 from backend.app.ml import engine
 from backend.app.ml.profiling import profile_dataset
-from backend.app.models import PipelineState
+from backend.app.models import SEARCH_PRESETS, PipelineState
 from backend.app.paths import artifact
 from backend.app.telemetry import is_cancelled, publish_event, publish_log, publish_metric, publish_phase
 
@@ -44,8 +44,15 @@ def _run(state: PipelineState, supervised: bool) -> dict:
 
     common = dict(log=lambda m: publish_log(sid, m), should_cancel=lambda: is_cancelled(sid), on_stage=on_stage)
     if supervised:
-        run = engine.run_supervised(df, profile, state.get("target_metric"), n_trials=OPTUNA_TRIALS,
-                                    tune_top_k=TUNE_TOP_K, time_budget_s=TIME_BUDGET_S, ensembles=ENSEMBLES, **common)
+        opts = state.get("options") or {}
+        preset = SEARCH_PRESETS.get(opts.get("search", "balanced")) or \
+            {"trials": OPTUNA_TRIALS, "top_k": TUNE_TOP_K, "budget_s": TIME_BUDGET_S}
+        use_ensembles = opts.get("ensembles", ENSEMBLES)
+        publish_log(sid, f"Search: {opts.get('search', 'balanced')} ({preset['trials']} Optuna trials on the top "
+                         f"{preset['top_k']}, {preset['budget_s']:.0f}s budget), ensembles {'on' if use_ensembles else 'off'}")
+        run = engine.run_supervised(df, profile, state.get("target_metric"), n_trials=preset["trials"],
+                                    tune_top_k=preset["top_k"], time_budget_s=preset["budget_s"], ensembles=use_ensembles,
+                                    on_entry=lambda row: publish_metric(sid, "model_scored", row), **common)
     else:
         run = engine.run_clustering(df, profile, **common)
 

@@ -1,4 +1,4 @@
-from typing import Any, TypedDict
+from typing import Any, Literal, TypedDict
 
 from pydantic import BaseModel, Field
 
@@ -32,11 +32,26 @@ class PipelineState(TypedDict, total=False):
     n_rows: int
 
     # Meta
+    options: dict[str, Any]
     started_at: float
     current_phase: str
     error: str | None
     failed_node: str | None
     cancelled: bool
+
+
+SEARCH_PRESETS = {
+    # optuna trials, models tuned, total time budget (s)
+    "quick": {"trials": 8, "top_k": 1, "budget_s": 300},
+    "balanced": None,  # the server defaults (OPTUNA_TRIALS, TUNE_TOP_K, TIME_BUDGET_S)
+    "thorough": {"trials": 60, "top_k": 3, "budget_s": 1800},
+}
+
+
+class RunOptions(BaseModel):
+    feature_engineering: bool = Field(default=True, description="Run the feature-engineering agent")
+    ensembles: bool = Field(default=True, description="Try voting / stacking ensembles of the top 3 models")
+    search: Literal["quick", "balanced", "thorough"] = Field(default="balanced", description="Tuning depth")
 
 
 class OrchestrateRequest(BaseModel):
@@ -46,6 +61,7 @@ class OrchestrateRequest(BaseModel):
     )
     target_column: str | None = Field(default=None, description="Skip intent detection and use this column")
     session_id: str | None = None
+    options: RunOptions = Field(default_factory=RunOptions)
 
 
 class PredictRequest(BaseModel):

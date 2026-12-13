@@ -9,6 +9,7 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 
 COPY backend/app backend/app
+COPY examples examples
 
 RUN useradd --create-home --uid 1000 neuralflow && mkdir -p /data && chown neuralflow /data
 USER neuralflow

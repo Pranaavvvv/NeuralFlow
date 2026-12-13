@@ -16,6 +16,7 @@ LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b:free")
 LLM_TIMEOUT_S = float(os.getenv("LLM_TIMEOUT_S", "60"))
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+EXAMPLES_DIR = os.getenv("EXAMPLES_DIR", os.path.join(PROJECT_ROOT, "examples"))
 DATA_ROOT = os.getenv("DATA_ROOT", os.path.join(PROJECT_ROOT, "backend", "data"))
 DB_PATH = os.getenv("DB_PATH", os.path.join(DATA_ROOT, "neuralflow.db"))
 
