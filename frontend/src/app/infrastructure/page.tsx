@@ -24,9 +24,10 @@ export default function InfrastructurePage() {
     };
     
     fetchMetrics();
-    const interval = setInterval(fetchMetrics, 2000);
+    const interval = setInterval(fetchMetrics, 3000);
     return () => clearInterval(interval);
   }, []);
+  const healthy = (metrics.active_nodes ?? 0) > 0;
   return (
     <div className="flex flex-col h-full min-h-0 pt-2 md:pt-4">
       {/* ── Header ── */}
@@ -48,7 +49,7 @@ export default function InfrastructurePage() {
             <span className="relative inline-flex rounded-full h-3 w-3 bg-[var(--color-primary)]"></span>
           </span>
           <span className="text-[13px] tracking-[0.05em] font-medium text-[var(--color-on-surface)]">
-            Cluster Healthy
+            {healthy ? "Cluster healthy" : "Degraded: no worker reachable"}
           </span>
         </div>
       </div>
@@ -87,9 +88,9 @@ export default function InfrastructurePage() {
             <h2 className="text-lg font-semibold text-[var(--color-on-surface)]" style={{ letterSpacing: "-0.01em" }}>
               Active Compute Nodes
             </h2>
-            <button className="text-[var(--color-primary)] text-[13px] tracking-[0.05em] font-medium hover:underline">
-              View Detail Metrics
-            </button>
+            <a href={`${API_BASE_URL}/docs`} target="_blank" rel="noreferrer" className="text-[var(--color-primary)] text-[13px] tracking-[0.05em] font-medium hover:underline">
+              API docs
+            </a>
           </div>
           <div className="p-4 space-y-4 flex-1 overflow-hidden flex flex-col justify-center">
             {[
@@ -112,17 +113,19 @@ export default function InfrastructurePage() {
 
         <div className="bg-[var(--color-surface-container-lowest)] rounded-xl p-4 shadow-sm border border-[var(--color-outline-variant)]/10 flex flex-col justify-center items-center text-center h-full min-h-0">
           <div className="w-16 h-16 rounded-full bg-[var(--color-surface-container)] flex items-center justify-center text-[var(--color-primary)] mb-3">
-            <span className="material-symbols-outlined text-3xl">check_circle</span>
+            <span className="material-symbols-outlined text-3xl">{healthy ? "check_circle" : "warning"}</span>
           </div>
           <h4 className="text-xl font-semibold text-[var(--color-on-surface)] mb-2" style={{ letterSpacing: "-0.01em" }}>
-            System Healthy
+            {healthy ? "System healthy" : "Workers unavailable"}
           </h4>
           <p className="text-sm text-[var(--color-on-surface-variant)] mb-5 leading-5">
-            All orchestrator services are responding optimally.
+            {healthy
+              ? `${metrics.active_nodes} Celery worker(s) answering pings.`
+              : "Runs will queue until a Celery worker connects to Redis."}
           </p>
           <div className="bg-[#F9FAFB] dark:bg-[var(--color-surface-container)] rounded-lg p-3 w-full mt-auto">
-            <p className="text-[13px] tracking-[0.05em] text-[var(--color-on-surface-variant)] font-[var(--font-geist)]">Uptime: 99.998%</p>
-            <p className="text-[13px] tracking-[0.05em] text-[var(--color-on-surface-variant)] font-[var(--font-geist)] mt-1">Last Deploy: 2h ago</p>
+            <p className="text-[13px] tracking-[0.05em] text-[var(--color-on-surface-variant)] font-[var(--font-geist)]">Queued runs: {metrics.queued_runs ?? "n/a"}</p>
+            <p className="text-[13px] tracking-[0.05em] text-[var(--color-on-surface-variant)] font-[var(--font-geist)] mt-1">Running experiments: {metrics.running_experiments}</p>
           </div>
         </div>
       </section>

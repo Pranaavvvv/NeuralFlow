@@ -142,13 +142,20 @@ export function Footer() {
           New Project
         </motion.button>
         <div className="w-px h-4 bg-[var(--color-outline-variant)]/50 hidden md:block"></div>
-        <motion.button whileHover={{ scale: 1.05 }} className="text-[var(--color-error)] font-bold uppercase text-[11px] tracking-[0.05em] hover:text-[#ff4d4d] transition-colors flex items-center gap-1 group">
+        <motion.button
+          whileHover={{ scale: 1.05 }}
+          title="Cancel the active run (it stops at the next model or Optuna trial)"
+          onClick={async () => {
+            const sid = localStorage.getItem("neuralflow_sessionId");
+            if (!sid) return;
+            const res = await fetch(`${API_BASE_URL}/api/v1/stop/${sid}`, { method: "POST" }).catch(() => null);
+            const body = res ? await res.json().catch(() => ({})) : {};
+            alert(body.message ?? "Could not reach the API");
+          }}
+          className="text-[var(--color-error)] font-bold uppercase text-[11px] tracking-[0.05em] hover:text-[#ff4d4d] transition-colors flex items-center gap-1 group"
+        >
           <span className="material-symbols-outlined text-[14px] group-hover:animate-pulse">stop_circle</span>
           Emergency Stop
-        </motion.button>
-        <motion.button whileHover={{ scale: 1.05 }} className="text-[var(--color-on-surface-variant)] text-[12px] tracking-[0.05em] font-medium hover:text-[var(--color-primary)] transition-colors flex items-center gap-1">
-          <span className="material-symbols-outlined text-[14px]">pause</span>
-          Pause Pipeline
         </motion.button>
       </div>
     </motion.footer>
