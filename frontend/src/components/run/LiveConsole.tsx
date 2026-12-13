@@ -109,7 +109,7 @@ export default function LiveConsole({ run, running }: { run: RunStream; running:
             {shown.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-white/30 gap-3">
                 <span className="material-symbols-outlined text-[40px]">{running ? "hourglass_top" : "terminal"}</span>
-                <span className="text-[12px] tracking-wide">{running ? "Waiting for the worker…" : filter === "all" ? "No events recorded for this run" : "Nothing in this filter yet"}</span>
+                <span className="text-[12px] tracking-wide text-center max-w-xs leading-relaxed">{running ? "Waiting for the worker…" : filter === "all" ? "This run's live log has expired (events are kept for 7 days). Its reports are still available in the other tabs." : "Nothing in this filter"}</span>
               </div>
             ) : shown.map((l) => <Line key={l.id} l={l} />)}
             {running && filter === "all" && (

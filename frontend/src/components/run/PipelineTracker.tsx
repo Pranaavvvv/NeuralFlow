@@ -35,6 +35,7 @@ export default function PipelineTracker({ run, completedFromDb }: { run: RunStre
   const currentIdx = PHASES.indexOf(halted ? run.lastActive : run.phase);
   const seen = (k: string) => k in run.phaseTimes;
   const laterSeen = (i: number) => STEPS.slice(i + 1).some((s) => seen(s.key)) || done;
+  const hasHistory = Object.keys(run.phaseTimes).length > 0;
   const okModels = run.models.filter((m) => m.status === "ok").length;
   const total = run.models[run.models.length - 1]?.total;
   const kept = run.features.filter((f) => f.status === "kept").length;
@@ -44,7 +45,8 @@ export default function PipelineTracker({ run, completedFromDb }: { run: RunStre
     Engineering: run.features.length ? `${kept} kept of ${run.features.length} proposed` : undefined,
   };
 
-  const completedCount = STEPS.filter((s, i) => done || (seen(s.key) && (PHASES.indexOf(s.key) < currentIdx || laterSeen(i)))).length;
+  const completedCount = done ? STEPS.filter((s) => !hasHistory || seen(s.key)).length
+    : STEPS.filter((s, i) => seen(s.key) && (PHASES.indexOf(s.key) < currentIdx || laterSeen(i))).length;
 
   return (
     <div className={`${panelClass} p-6 h-full flex flex-col`}>
@@ -70,7 +72,8 @@ export default function PipelineTracker({ run, completedFromDb }: { run: RunStre
           const idx = PHASES.indexOf(step.key);
           const active = !done && !halted && run.phase === step.key;
           const failed = halted && run.lastActive === step.key;
-          const skipped = !seen(step.key) && laterSeen(i);
+          // With no event history (expired stream) a finished run's stages are simply complete, not skipped.
+          const skipped = hasHistory && !seen(step.key) && laterSeen(i);
           const complete = done ? !skipped : (seen(step.key) && (idx < currentIdx || laterSeen(i))) && !failed;
           const pending = !active && !complete && !failed && !skipped;
           const start = run.phaseTimes[step.key];

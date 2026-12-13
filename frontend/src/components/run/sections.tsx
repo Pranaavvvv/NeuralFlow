@@ -2,7 +2,7 @@
 
 import { API_BASE_URL } from "@/config";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AnimatePresence, motion } from "framer-motion";
@@ -12,7 +12,8 @@ import DriftPanel from "../results/DriftPanel";
 import EvaluationPanel from "../results/EvaluationPanel";
 import ModelLab from "../results/ModelLab";
 import { AXIS_TICK, GRID, Legend, SERIES, TOOLTIP_STYLE, type Results, type Row } from "../results/shared";
-import { CopyButton, Eyebrow, LinkButton, Panel, PanelHeader, duration, useEscape } from "../ui";
+import { CopyButton, EmptyState, Eyebrow, LinkButton, Panel, PanelHeader, duration, useEscape } from "../ui";
+import { useDataPreview } from "./DataPreview";
 
 const MD = [
   "text-[14px] leading-[1.75] text-[var(--color-on-surface-variant)] [&>*+*]:mt-3",
@@ -55,47 +56,6 @@ function ModelCardModal({ markdown, onClose }: { markdown: string; onClose: () =
 
 const lowerIsBetter = (m?: string) => m === "rmse" || m === "mae";
 const f4 = (v?: number | null) => (v == null ? "-" : Number(v).toFixed(4));
-
-const SECTIONS = [
-  { id: "overview", label: "Overview", icon: "space_dashboard" },
-  { id: "models", label: "Models", icon: "leaderboard" },
-  { id: "evaluation", label: "Evaluation", icon: "monitoring" },
-  { id: "lab", label: "Model lab", icon: "science" },
-  { id: "monitor", label: "Monitor", icon: "query_stats" },
-  { id: "export", label: "Ship it", icon: "rocket_launch" },
-];
-
-function SectionNav({ available }: { available: string[] }) {
-  const [active, setActive] = useState("overview");
-  useEffect(() => {
-    const els = available.map((id) => document.getElementById(id)).filter(Boolean) as HTMLElement[];
-    const io = new IntersectionObserver((entries) => {
-      const vis = entries.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
-      if (vis[0]) setActive(vis[0].target.id);
-    }, { rootMargin: "-120px 0px -55% 0px" });
-    els.forEach((el) => io.observe(el));
-    const atBottom = () => {
-      const se = document.scrollingElement!;
-      if (se.scrollHeight - se.scrollTop - se.clientHeight < 8) setActive(available[available.length - 1]);
-    };
-    window.addEventListener("scroll", atBottom, { passive: true });
-    return () => { io.disconnect(); window.removeEventListener("scroll", atBottom); };
-  }, [available]);
-  return (
-    <nav className="sticky top-0 z-30 -mx-1 px-1 py-2">
-      <div className="inline-flex flex-wrap gap-1 p-1 rounded-lg bg-white/70 backdrop-blur-xl border border-white shadow-[0_10px_30px_-18px_rgba(0,0,0,0.35)]">
-        {SECTIONS.filter((s) => available.includes(s.id)).map((s) => (
-          <button key={s.id} onClick={() => document.getElementById(s.id)?.scrollIntoView({ behavior: "smooth", block: "start" })}
-            className={`relative inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md text-[12px] font-semibold transition-colors ${active === s.id ? "text-white" : "text-[var(--color-on-surface-variant)] hover:text-[var(--color-on-background)]"}`}>
-            {active === s.id && <motion.span layoutId="section-pill" className="absolute inset-0 rounded-md bg-[var(--color-on-background)]" transition={{ type: "spring", stiffness: 400, damping: 34 }} />}
-            <span className="material-symbols-outlined text-[15px] relative">{s.icon}</span>
-            <span className="relative">{s.label}</span>
-          </button>
-        ))}
-      </div>
-    </nav>
-  );
-}
 
 function Verdict({ r }: { r: Results }) {
   const e = r.experiment;
@@ -371,7 +331,7 @@ function ShipIt({ r, sessionId, onPreview }: { r: Results; sessionId: string; on
     { href: `${API_BASE_URL}/api/v1/download/model/${sessionId}`, icon: "inventory_2", title: "model.joblib", body: "The fitted scikit-learn pipeline, preprocessing included." },
   ];
   return (
-    <Panel id="export" className="p-7 scroll-mt-20">
+    <Panel className="p-7">
       <PanelHeader icon="rocket_launch" tone="ink" title="Ship it" subtitle={`${r.experiment.best_model} is already being served by this API. Take it with you, or call it from here.`}
         right={<button onClick={onPreview} className="text-[12px] font-semibold text-[var(--color-on-surface-variant)] hover:text-[var(--color-on-background)] inline-flex items-center gap-1"><span className="material-symbols-outlined text-[16px]">table_view</span>Preview training data</button>} />
       <div className="grid md:grid-cols-3 gap-3">
@@ -398,50 +358,72 @@ function ShipIt({ r, sessionId, onPreview }: { r: Results; sessionId: string; on
   );
 }
 
-export default function ResultsView({ sessionId, onPreview }: { sessionId: string; onPreview: () => void }) {
-  const queryClient = useQueryClient();
-  const { data: r } = useQuery<Results | null>({
+/* ───────────────────────────── data hooks (shared cache across the run's pages) ───────────────────────────── */
+
+export function useResults(sessionId: string, enabled = true) {
+  return useQuery<Results | null>({
     queryKey: ["results", sessionId],
+    enabled,
     queryFn: async () => { const res = await fetch(`${API_BASE_URL}/api/v1/results/${sessionId}`); return res.ok ? res.json() : null; },
   });
-  const [cardOpen, setCardOpen] = useState(false);
-  const { data: recommendation } = useQuery<string | null>({
+}
+
+function useRecommendation(sessionId: string) {
+  return useQuery<string | null>({
     queryKey: ["recommendation", sessionId],
     queryFn: async () => { const res = await fetch(`${API_BASE_URL}/api/v1/recommendation/${sessionId}`); return res.ok ? (await res.json()).markdown : null; },
   });
-  const { data: labRow } = useQuery<Row | null>({
-    queryKey: ["lab-row", sessionId, r?.profile?.target],
-    enabled: !!r?.profile,
+}
+
+function useLabRow(sessionId: string, target?: string) {
+  return useQuery<Row | null>({
+    queryKey: ["lab-row", sessionId, target],
+    enabled: target !== undefined,
     queryFn: async () => {
       const res = await fetch(`${API_BASE_URL}/api/v1/dataset/preview/${sessionId}?rows=1`);
       if (!res.ok) return null;
       const d = await res.json();
       if (!d?.rows?.length) return null;
       const row = { ...d.rows[0] };
-      if (r?.profile?.target) delete row[r.profile.target];
+      if (target) delete row[target];
       return row;
     },
   });
+}
 
-  if (!r) {
-    return (
-      <div className="grid gap-4">
-        {[220, 320, 280].map((h) => <div key={h} className="animate-pulse rounded-xl bg-white/50" style={{ height: h }} />)}
-      </div>
-    );
-  }
+/* ───────────────────────────── page sections ───────────────────────────── */
 
-  const supervised = r.experiment.task_type !== "clustering";
-  const hasLab = !!(labRow && r.schema && supervised);
-  const available = ["overview", "models", ...(r.evaluation ? ["evaluation"] : []), ...(hasLab ? ["lab"] : []), ...(r.schema ? ["monitor"] : []), "export"];
-
+function Section({ children }: { children: ReactNode }) {
   return (
-    <motion.div initial={{ opacity: 0, y: 30 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6, type: "spring", damping: 24 }} className="flex flex-col gap-5 pb-16">
-      <SectionNav available={available} />
+    <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+      className="flex flex-col gap-5 pb-16">{children}</motion.div>
+  );
+}
 
-      <div id="overview" className="flex flex-col gap-5 scroll-mt-20">
+function Loading() {
+  return (
+    <div className="grid gap-4">
+      {[220, 320].map((h) => <div key={h} className="animate-pulse rounded-xl bg-white/50" style={{ height: h }} />)}
+    </div>
+  );
+}
+
+/** Renders children with the run's results once they are loaded. */
+function WithResults({ sessionId, children }: { sessionId: string; children: (r: Results) => ReactNode }) {
+  const { data: r, isLoading } = useResults(sessionId);
+  if (isLoading) return <Loading />;
+  if (!r) return <EmptyState icon="hourglass_empty" title="No results for this run" body="The run did not finish, or its artifacts were removed." />;
+  return <Section>{children(r)}</Section>;
+}
+
+export function OverviewSection({ sessionId }: { sessionId: string }) {
+  const { data: recommendation } = useRecommendation(sessionId);
+  const [cardOpen, setCardOpen] = useState(false);
+  return (
+    <WithResults sessionId={sessionId}>
+      {(r) => <>
         <Verdict r={r} />
-        <div className="grid xl:grid-cols-[1.6fr_1fr] gap-5">
+        <div className="grid xl:grid-cols-[1.6fr_1fr] gap-5 items-start">
           {recommendation ? (
             <Panel className="p-8 overflow-hidden">
               <div className="absolute top-0 right-0 w-[380px] h-[380px] bg-[radial-gradient(circle,rgba(125,140,131,0.14),transparent_65%)] pointer-events-none" />
@@ -454,32 +436,68 @@ export default function ResultsView({ sessionId, onPreview }: { sessionId: strin
           ) : <div className="animate-pulse rounded-xl bg-white/50 min-h-[240px]" />}
           <DataChecks r={r} />
         </div>
-      </div>
+        <AnimatePresence>{cardOpen && recommendation && <ModelCardModal markdown={recommendation} onClose={() => setCardOpen(false)} />}</AnimatePresence>
+      </>}
+    </WithResults>
+  );
+}
 
-      <div id="models" className="flex flex-col gap-5 scroll-mt-20">
+export function ModelsSection({ sessionId }: { sessionId: string }) {
+  return (
+    <WithResults sessionId={sessionId}>
+      {(r) => <>
         <div className="grid xl:grid-cols-[1.6fr_1fr] gap-5 items-start">
           <Leaderboard r={r} />
           <Drivers r={r} />
         </div>
         <TuningChart r={r} />
         <DecisionsPanel results={r} />
-      </div>
-
-      {r.evaluation && (
-        <div id="evaluation" className="scroll-mt-20">
-          <EvaluationPanel sessionId={sessionId} results={r} onChanged={() => queryClient.invalidateQueries({ queryKey: ["results", sessionId] })} />
-        </div>
-      )}
-      {hasLab && (
-        <div id="lab" className="scroll-mt-20">
-          <ModelLab key={sessionId} sessionId={sessionId} schema={r.schema!} taskType={r.experiment.task_type} initialRow={labRow!} />
-        </div>
-      )}
-      {r.schema && <div id="monitor" className="scroll-mt-20"><DriftPanel sessionId={sessionId} /></div>}
-      <ShipIt r={r} sessionId={sessionId} onPreview={onPreview} />
-      <AnimatePresence>{cardOpen && recommendation && <ModelCardModal markdown={recommendation} onClose={() => setCardOpen(false)} />}</AnimatePresence>
-    </motion.div>
+      </>}
+    </WithResults>
   );
 }
 
+export function EvaluationSection({ sessionId }: { sessionId: string }) {
+  const queryClient = useQueryClient();
+  return (
+    <WithResults sessionId={sessionId}>
+      {(r) => r.evaluation
+        ? <EvaluationPanel sessionId={sessionId} results={r} onChanged={() => queryClient.invalidateQueries({ queryKey: ["results", sessionId] })} />
+        : <EmptyState icon="monitoring" title="No evaluation curves" body="Clustering runs have no labelled holdout to draw ROC, precision-recall or residual charts from." />}
+    </WithResults>
+  );
+}
 
+export function LabSection({ sessionId }: { sessionId: string }) {
+  const { data: r } = useResults(sessionId);
+  const { data: row, isLoading } = useLabRow(sessionId, r ? (r.profile?.target ?? "") : undefined);
+  return (
+    <WithResults sessionId={sessionId}>
+      {(res) => res.experiment.task_type === "clustering" || !res.schema
+        ? <EmptyState icon="science" title="The model lab needs a supervised model" body="Explanations and what-if curves are available for classification and regression runs." />
+        : isLoading || !row ? <Loading />
+          : <ModelLab key={sessionId} sessionId={sessionId} schema={res.schema} taskType={res.experiment.task_type} initialRow={row} />}
+    </WithResults>
+  );
+}
+
+export function MonitorSection({ sessionId }: { sessionId: string }) {
+  return (
+    <WithResults sessionId={sessionId}>
+      {(r) => r.schema ? <DriftPanel sessionId={sessionId} />
+        : <EmptyState icon="query_stats" title="No drift reference" body="This run's model bundle has no training reference to compare new data against." />}
+    </WithResults>
+  );
+}
+
+export function ExportSection({ sessionId }: { sessionId: string }) {
+  const preview = useDataPreview();
+  return (
+    <WithResults sessionId={sessionId}>
+      {(r) => <>
+        <ShipIt r={r} sessionId={sessionId} onPreview={() => preview.open(sessionId)} />
+        {preview.modal}
+      </>}
+    </WithResults>
+  );
+}

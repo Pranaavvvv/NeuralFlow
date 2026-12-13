@@ -47,7 +47,8 @@ export function SideNavBar() {
             { href: "/models", label: "Registry", icon: "inventory_2" },
             { href: "/infrastructure", label: "Infra", icon: "account_tree" },
           ].map((link) => {
-            const isActive = pathname === link.href;
+            // A run's pages belong to the Experiments section of the app.
+            const isActive = pathname === link.href || (link.href === "/experiments" && pathname.startsWith("/runs/"));
             return (
               <Link
                 key={link.label}

@@ -7,7 +7,7 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import {
   Button, ConfirmButton, EmptyState, LinkButton, PageHeader, Segmented, Skeleton, Stat, StatusPill,
-  duration, openRun, panelClass, relativeTime, useToast,
+  duration, panelClass, runPath, relativeTime, useToast,
 } from "@/components/ui";
 
 interface Experiment {
@@ -118,7 +118,7 @@ export default function ExperimentsPage() {
               return (
                 <motion.div key={e.id} layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, x: -20 }}
                   transition={{ delay: Math.min(i, 10) * 0.025 }}
-                  onClick={() => openRun(e.id)}
+                  onClick={() => router.push(runPath(e.id))}
                   className={`group grid grid-cols-[36px_1fr] md:grid-cols-[36px_minmax(0,2.4fr)_minmax(0,1.2fr)_minmax(0,1fr)_110px_120px] gap-x-4 gap-y-2 items-center px-4 py-3.5 rounded-xl cursor-pointer transition-colors ${isPicked ? "bg-[var(--color-primary)]/[0.09]" : "hover:bg-white/80"}`}>
                   <button disabled={!canPick} onClick={(ev) => { ev.stopPropagation(); togglePick(e.id); }} title={canPick ? "Select to compare" : "Only completed runs can be compared"}
                     aria-label="Select to compare" aria-pressed={isPicked}
@@ -152,7 +152,7 @@ export default function ExperimentsPage() {
                   </div>
                   <div className="col-start-2 md:col-start-auto"><StatusPill status={e.status} /></div>
                   <div className="col-start-2 md:col-start-auto flex items-center md:justify-end gap-1" onClick={(ev) => ev.stopPropagation()}>
-                    <button onClick={() => openRun(e.id)} title="Open"
+                    <button onClick={() => router.push(runPath(e.id))} title="Open"
                       className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-outline)] hover:text-[var(--color-on-background)] hover:bg-black/5">
                       <span className="material-symbols-outlined text-[18px]">open_in_full</span>
                     </button>

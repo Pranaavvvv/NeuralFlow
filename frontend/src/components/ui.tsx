@@ -273,12 +273,8 @@ export function duration(s?: number | null): string {
   return `${Math.floor(s / 60)}m ${String(Math.round(s % 60)).padStart(2, "0")}s`;
 }
 
-/** Open a past run in the dashboard. */
-export function openRun(sessionId: string) {
-  localStorage.setItem("neuralflow_sessionId", sessionId);
-  localStorage.removeItem("neuralflow_currentPhase");
-  window.location.href = "/";
-}
+/** Path of a run's page (live pipeline while it trains, overview once it completes). */
+export const runPath = (sessionId: string, section = "") => `/runs/${sessionId}${section ? `/${section}` : ""}`;
 
 /** Close an overlay with the Escape key. */
 export function useEscape(onEscape: () => void, active = true) {

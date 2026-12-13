@@ -3,9 +3,10 @@
 import { API_BASE_URL } from "@/config";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
+import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import {
-  Button, ConfirmButton, EmptyState, LinkButton, PageHeader, Skeleton, Stat, openRun, panelClass, relativeTime, useToast,
+  Button, ConfirmButton, EmptyState, LinkButton, PageHeader, Skeleton, Stat, panelClass, relativeTime, runPath, useToast,
 } from "@/components/ui";
 
 interface Model { id: string; session_id: string; name: string; version: string; score: number | null; metric: string; status: string; created_at: string }
@@ -18,6 +19,7 @@ const FAMILY_ICON: [RegExp, string][] = [
 const iconFor = (name: string) => FAMILY_ICON.find(([re]) => re.test(name))?.[1] ?? "neurology";
 
 export default function ModelsPage() {
+  const router = useRouter();
   const toast = useToast();
   const qc = useQueryClient();
   const [q, setQ] = useState("");
@@ -118,7 +120,8 @@ export default function ModelsPage() {
 
                   <div className="mt-4 pt-4 border-t border-black/[0.06] flex items-center gap-1.5">
                     <LinkButton href={`${API_BASE_URL}/api/v1/export/${m.session_id}`} download size="sm" variant="primary" icon="deployed_code">Export</LinkButton>
-                    <Button size="sm" icon="science" onClick={() => openRun(m.session_id)}>Open</Button>
+                    <Button size="sm" icon="open_in_full" onClick={() => router.push(runPath(m.session_id))}>Open</Button>
+                    <Button size="sm" icon="science" onClick={() => router.push(runPath(m.session_id, "lab"))}>Try it</Button>
                     <a href={`${API_BASE_URL}/api/v1/download/model/${m.session_id}`} download title="Download model.joblib"
                       className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-outline)] hover:text-[var(--color-on-background)] hover:bg-black/5 ml-auto">
                       <span className="material-symbols-outlined text-[18px]">download</span>
