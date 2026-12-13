@@ -1,61 +1,18 @@
 "use client";
 
-const pipelineStages = [
-  {
-    icon: "cloud_download",
-    stage: "STAGE 1",
-    title: "Data Ingestion",
-    desc: "Extracting raw streams from external APIs and databases.",
-    lat: "12ms",
-    pct: "99.9%",
-  },
-  {
-    icon: "cleaning_services",
-    stage: "STAGE 2",
-    title: "Cleaning",
-    desc: "Removing anomalies, handling missing values, standardizing.",
-    lat: "45ms",
-    pct: "100%",
-  },
-  {
-    icon: "model_training",
-    stage: "STAGE 3",
-    title: "Feature Eng",
-    desc: "Transforming raw data into predictive model inputs.",
-    active: true,
-    progress: 66,
-    lat: "Est: 2m",
-    pct: "Processing...",
-  },
-  {
-    icon: "psychology",
-    stage: "STAGE 4",
-    title: "Training",
-    desc: "Fitting models against engineered feature sets.",
-    pending: true,
-    lat: "Pending",
-    pct: "--",
-  },
-  {
-    icon: "rocket_launch",
-    stage: "STAGE 5",
-    title: "Deployment",
-    desc: "Pushing validated models to production endpoints.",
-    pending: true,
-    lat: "Pending",
-    pct: "--",
-  },
-];
 
-import { API_BASE_URL, WS_BASE_URL } from "@/config";
+import { API_BASE_URL } from "@/config";
 import { useState, useEffect } from "react";
 
 export default function InfrastructurePage() {
   const [metrics, setMetrics] = useState({
     cpu_usage: 0,
     memory_usage: 0,
-    active_nodes: 0,
-    cost_rate: 0
+    memory_used_gb: 0,
+    cpu_count: 0,
+    active_nodes: null as number | null,
+    queued_runs: null as number | null,
+    running_experiments: 0,
   });
 
   useEffect(() => {
@@ -99,10 +56,10 @@ export default function InfrastructurePage() {
       {/* ── High-Level Node Stages ── */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-3 shrink-0 hidden sm:grid">
         {[
-          { icon: "database", title: "Data Ingestion", status: "Idle", color: "var(--color-outline)" },
-          { icon: "transform", title: "Feature Eng", status: "Active", color: "var(--color-primary)" },
-          { icon: "model_training", title: "Model Training", status: "High Load", color: "var(--color-error)" },
-          { icon: "rocket_launch", title: "Deployment", status: "Idle", color: "var(--color-outline)" },
+          { icon: "dns", title: "Celery Workers", status: metrics.active_nodes == null ? "Unreachable" : `${metrics.active_nodes} online`, color: metrics.active_nodes ? "var(--color-primary)" : "var(--color-error)" },
+          { icon: "queue", title: "Queued Runs", status: metrics.queued_runs == null ? "n/a" : `${metrics.queued_runs}`, color: "var(--color-outline)" },
+          { icon: "model_training", title: "Running Experiments", status: `${metrics.running_experiments}`, color: metrics.running_experiments ? "var(--color-primary)" : "var(--color-outline)" },
+          { icon: "memory", title: "Host Cores", status: `${metrics.cpu_count}`, color: "var(--color-outline)" },
         ].map((stage, idx) => (
           <div key={idx} className="bg-[var(--color-surface-container-lowest)] rounded-xl p-4 shadow-sm border border-[var(--color-outline-variant)]/10 flex flex-col gap-3">
             <div className="flex justify-between items-start">
@@ -136,9 +93,9 @@ export default function InfrastructurePage() {
           </div>
           <div className="p-4 space-y-4 flex-1 overflow-hidden flex flex-col justify-center">
             {[
-              { label: `CPU Nodes (${metrics.active_nodes} Active)`, value: `${metrics.cpu_usage.toFixed(1)}%`, width: `${metrics.cpu_usage}%`, color: "bg-[var(--color-tertiary)]" },
+              { label: `Host CPU (${metrics.cpu_count} cores)`, value: `${metrics.cpu_usage.toFixed(1)}%`, width: `${metrics.cpu_usage}%`, color: "bg-[var(--color-tertiary)]" },
               { label: "Memory Allocation", value: `${metrics.memory_usage.toFixed(1)}%`, width: `${metrics.memory_usage}%`, color: "bg-[var(--color-primary-container)]" },
-              { label: "Estimated Cost Rate", value: `$${metrics.cost_rate.toFixed(2)}/hr`, width: `${(metrics.cost_rate / 12.5) * 100}%`, color: "bg-[var(--color-primary)]" },
+              { label: "Memory In Use", value: `${metrics.memory_used_gb.toFixed(1)} GB`, width: `${metrics.memory_usage}%`, color: "bg-[var(--color-primary)]" },
             ].map((resource) => (
               <div key={resource.label}>
                 <div className="flex justify-between text-[13px] tracking-[0.05em] font-medium mb-2">

@@ -1,6 +1,6 @@
 "use client";
 
-import { API_BASE_URL, WS_BASE_URL } from "@/config";
+import { API_BASE_URL } from "@/config";
 import { useState, useEffect } from "react";
 
 interface Experiment {
@@ -10,6 +10,9 @@ interface Experiment {
   metric: string;
   status: string;
   created_at: string;
+  best_model?: string | null;
+  holdout_score?: number | null;
+  error?: string | null;
 }
 
 export default function ExperimentsPage() {
@@ -17,7 +20,6 @@ export default function ExperimentsPage() {
   const [loading, setLoading] = useState(true);
 
   const fetchExperiments = () => {
-    setLoading(true);
     fetch(`${API_BASE_URL}/api/v1/experiments`)
       .then(res => res.json())
       .then(data => {
@@ -60,7 +62,7 @@ export default function ExperimentsPage() {
           </p>
         </div>
         <div className="flex gap-2">
-          <button onClick={fetchExperiments} className="bg-[var(--color-surface-container-high)] text-[var(--color-on-surface)] text-[13px] tracking-[0.05em] font-medium px-4 py-2 rounded-full flex items-center gap-2 hover:bg-[var(--color-outline-variant)] transition-all duration-300">
+          <button onClick={() => { setLoading(true); fetchExperiments(); }} className="bg-[var(--color-surface-container-high)] text-[var(--color-on-surface)] text-[13px] tracking-[0.05em] font-medium px-4 py-2 rounded-full flex items-center gap-2 hover:bg-[var(--color-outline-variant)] transition-all duration-300">
             <span className="material-symbols-outlined text-[18px]">refresh</span>
             Refresh
           </button>
@@ -101,8 +103,8 @@ export default function ExperimentsPage() {
           <div className="text-[var(--color-on-surface-variant)] p-4">No experiments found. Run a pipeline from the dashboard!</div>
         )}
         {experiments.map((exp) => {
-          const isRunning = exp.status !== "completed" && exp.status !== "failed" && exp.status !== "stopped";
-          const isFailed = exp.status === "failed" || exp.status === "stopped";
+          const isRunning = exp.status === "running" || exp.status === "queued";
+          const isFailed = exp.status === "failed" || exp.status === "cancelled";
           const statusColor = isFailed ? "bg-[var(--color-error-container)]" : isRunning ? "bg-[var(--color-surface-container)]" : "bg-[var(--color-surface-container-low)]";
           const statusTextColor = isFailed ? "text-[var(--color-on-error-container)]" : isRunning ? "text-[var(--color-on-surface)]" : "text-[var(--color-secondary)]";
           
@@ -145,10 +147,10 @@ export default function ExperimentsPage() {
               <div className="mt-4 flex justify-between items-end">
                 <div>
                   <p className="text-[11px] font-medium text-[var(--color-on-surface-variant)] uppercase tracking-wider mb-1">
-                    Target Metric
+                    {exp.best_model ? `${exp.best_model} · holdout ${exp.metric}` : "Metric"}
                   </p>
-                  <p className={`text-xl font-semibold tracking-tight text-[var(--color-on-surface)]`} style={{ lineHeight: "32px" }}>
-                    {exp.metric?.toUpperCase() || "ACCURACY"}
+                  <p className={`text-xl font-semibold tracking-tight text-[var(--color-on-surface)]`} style={{ lineHeight: "32px" }} title={exp.error || undefined}>
+                    {exp.holdout_score != null ? Number(exp.holdout_score).toFixed(4) : exp.status === "failed" ? "Failed" : (exp.metric || "auto").toUpperCase()}
                   </p>
                 </div>
                 <div className="text-right">

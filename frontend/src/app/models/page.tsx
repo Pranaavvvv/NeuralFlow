@@ -1,6 +1,6 @@
 "use client";
 
-import { API_BASE_URL, WS_BASE_URL } from "@/config";
+import { API_BASE_URL } from "@/config";
 import { useState, useEffect } from "react";
 
 interface Model {
@@ -18,7 +18,6 @@ export default function ModelsPage() {
   const [loading, setLoading] = useState(true);
 
   const fetchModels = () => {
-    setLoading(true);
     fetch(`${API_BASE_URL}/api/v1/models`)
       .then(res => res.json())
       .then(data => {
@@ -58,7 +57,7 @@ export default function ModelsPage() {
           </p>
         </div>
         <div className="flex gap-3 w-full md:w-auto">
-          <button onClick={fetchModels} className="flex-1 md:flex-none px-6 py-3 bg-[var(--color-surface-container-high)] text-[var(--color-on-surface)] rounded-xl hover:bg-[var(--color-outline-variant)] transition-colors shadow-ambient text-[13px] tracking-[0.05em] font-bold flex items-center justify-center gap-2">
+          <button onClick={() => { setLoading(true); fetchModels(); }} className="flex-1 md:flex-none px-6 py-3 bg-[var(--color-surface-container-high)] text-[var(--color-on-surface)] rounded-xl hover:bg-[var(--color-outline-variant)] transition-colors shadow-ambient text-[13px] tracking-[0.05em] font-bold flex items-center justify-center gap-2">
             <span className="material-symbols-outlined">refresh</span> Refresh
           </button>
           <button className="flex-1 md:flex-none px-6 py-3 bg-[var(--color-primary)] text-[var(--color-on-primary)] rounded-xl hover:bg-[var(--color-surface-tint)] transition-colors shadow-ambient text-[13px] tracking-[0.05em] font-bold flex items-center justify-center gap-2">
@@ -101,10 +100,10 @@ export default function ModelsPage() {
             <div className="mt-4 bg-[var(--color-surface-container)] rounded-xl p-3 border border-[var(--color-outline-variant)]/10">
                <div className="flex justify-between items-center mb-1">
                  <span className="text-[11px] tracking-[0.05em] text-[var(--color-on-surface-variant)] uppercase font-medium">{model.metric}</span>
-                 <span className="text-[11px] tracking-[0.05em] text-[var(--color-outline)]">Test Set</span>
+                 <span className="text-[11px] tracking-[0.05em] text-[var(--color-outline)]">Holdout</span>
                </div>
                <p className="text-2xl font-semibold text-[var(--color-primary)]">
-                 {(model.score * 100).toFixed(1)}%
+                 {model.score != null ? Number(model.score).toFixed(4) : "-"}
                </p>
             </div>
             

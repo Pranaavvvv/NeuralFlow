@@ -8,13 +8,13 @@ import { API_BASE_URL } from "../config";
 
 export function SideNavBar() {
   const pathname = usePathname();
-  const [config, setConfig] = useState({ user: "Loading...", project: "Loading..." });
+  const [config, setConfig] = useState({ project: "NeuralFlow", llm_enabled: false });
 
   useEffect(() => {
     fetch(`${API_BASE_URL}/api/v1/system/config`)
       .then(res => res.json())
       .then(data => setConfig(data))
-      .catch(e => console.error("Failed to fetch system config"));
+      .catch(() => console.error("Failed to fetch system config"));
   }, []);
 
   return (
@@ -88,11 +88,11 @@ export function SideNavBar() {
         </motion.button>
         <motion.div whileHover={{ scale: 1.05 }} className="relative group cursor-pointer">
           <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[var(--color-primary)] to-[var(--color-secondary)] overflow-hidden flex items-center justify-center shadow-inner">
-            <span className="text-[var(--color-on-primary)] text-sm font-bold tracking-wider">{config.user.substring(0, 2).toUpperCase()}</span>
+            <span className="text-[var(--color-on-primary)] text-sm font-bold tracking-wider">NF</span>
           </div>
           <div className="absolute left-[calc(100%+16px)] px-3 py-1.5 bg-[var(--color-on-surface)] text-white text-[12px] rounded-lg opacity-0 -translate-x-2 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-300 pointer-events-none whitespace-nowrap shadow-xl z-50 flex flex-col items-start">
-            <span className="font-bold">{config.user}</span>
-            <span className="text-[10px] text-white/80">{config.project}</span>
+            <span className="font-bold">{config.project}</span>
+            <span className="text-[10px] text-white/80">{config.llm_enabled ? "LLM agents enabled" : "LLM off (heuristic mode)"}</span>
             <div className="absolute top-1/2 -left-1 -translate-y-1/2 w-2 h-2 bg-[var(--color-on-surface)] rotate-45"></div>
           </div>
         </motion.div>
@@ -102,13 +102,13 @@ export function SideNavBar() {
 }
 
 export function Footer() {
-  const [config, setConfig] = useState({ version: "v...", region: "..." });
+  const [config, setConfig] = useState({ version: "v...", llm_enabled: false });
 
   useEffect(() => {
     fetch(`${API_BASE_URL}/api/v1/system/config`)
       .then(res => res.json())
       .then(data => setConfig(data))
-      .catch(e => console.error("Failed to fetch config"));
+      .catch(() => console.error("Failed to fetch config"));
   }, []);
 
   return (
@@ -125,7 +125,7 @@ export function Footer() {
         <div className="w-1 h-1 rounded-full bg-[var(--color-outline-variant)]"></div>
         <div className="text-[11px] tracking-[0.05em] font-medium text-[var(--color-on-surface-variant)] flex items-center gap-1.5">
           <span className="material-symbols-outlined text-[14px] text-[var(--color-tertiary)]">cloud</span>
-          {config.region}
+          {config.llm_enabled ? "LLM connected" : "Heuristic mode"}
         </div>
       </div>
       <div className="flex gap-6 items-center">

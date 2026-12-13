@@ -35,3 +35,10 @@ Thumbs.db
 .idea/
 *.swp
 *.swo
+
+# Training by-products
+catboost_info/
+backend/artifacts/
+*.joblib
+.pytest_cache/
+.ruff_cache/

@@ -6,7 +6,6 @@ import { useQuery } from "@tanstack/react-query";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from "recharts";
 import ReactMarkdown from "react-markdown";
 import { motion, AnimatePresence } from "framer-motion";
-import { Shader, Swirl, ChromaFlow, FlutedGlass, FilmGrain } from "shaders/react";
 
 interface LogEntry {
   time: string;
@@ -15,15 +14,46 @@ interface LogEntry {
   running?: boolean;
 }
 
+interface LeaderboardRow {
+  model_name: string;
+  score: number | null;
+  cv_std: number | null;
+  metric?: string;
+  status?: string;
+}
+
 interface LeaderboardModel {
   rank: number;
   name: string;
-  trial: string;
   score: string;
-  top?: boolean;
+  std: string | null;
+  metric?: string;
+  rawScore: number;
+  top: boolean;
 }
 
-const PHASES = ["Idle", "Ingestion", "Cleaning", "Feature Eng.", "Training", "Tuning", "Evaluation", "Deployment", "Completed"];
+type PreviewRow = Record<string, string | number | boolean | null>;
+
+// Must match backend/app/models.py PHASES. Terminal: Completed | Failed | Cancelled.
+const PHASES = ["Queued", "Ingestion", "Profiling", "Training", "Tuning", "Evaluation", "Reporting", "Completed"];
+const TERMINAL = ["Completed", "Failed", "Cancelled"];
+const METRICS = [
+  { value: "", label: "Auto metric" },
+  { value: "f1", label: "F1 (weighted)" },
+  { value: "roc_auc", label: "ROC-AUC" },
+  { value: "accuracy", label: "Accuracy" },
+  { value: "balanced_accuracy", label: "Balanced accuracy" },
+  { value: "r2", label: "R²" },
+  { value: "rmse", label: "RMSE" },
+  { value: "mae", label: "MAE" },
+];
+
+interface ExperimentDetail {
+  experiment: { best_model: string; metric: string; score: number; holdout_score: number; target_column: string; task_type: string; n_rows: number; duration_s: number };
+  profile: { dropped: Record<string, string>; warnings: string[]; features: string[]; target: string } | null;
+  holdout: { baseline?: { metric: string; dummy: number; model: number } } & Record<string, unknown> | null;
+  tuning: { improved: boolean; n_trials: number; n_pruned: number; cv_score: number; baseline_cv_score?: number } | null;
+}
 
 export default function HomePage() {
   const [goal, setGoal] = useState("");
@@ -31,23 +61,32 @@ export default function HomePage() {
   const [isExecuting, setIsExecuting] = useState(false);
   const [currentPhase, setCurrentPhase] = useState("Idle");
   const [logs, setLogs] = useState<LogEntry[]>([]);
-  
+  const [metric, setMetric] = useState("");
+  const [targetColumn, setTargetColumn] = useState("");
+  const [uploadedColumns, setUploadedColumns] = useState<string[]>([]);
+  const [lastActivePhase, setLastActivePhase] = useState("Queued");
+  const [isStopping, setIsStopping] = useState(false);
+  const [predictInput, setPredictInput] = useState("");
+  const [predictOutput, setPredictOutput] = useState<string | null>(null);
+
   // Data Integration States
   const [fileSessionId, setFileSessionId] = useState<string | null>(null);
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [showDataPreview, setShowDataPreview] = useState(false);
-  const [previewData, setPreviewData] = useState<{columns: string[], rows: any[]} | null>(null);
+  const [previewData, setPreviewData] = useState<{columns: string[], rows: PreviewRow[]} | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   
   const logsEndRef = useRef<HTMLDivElement>(null);
 
-  // Load state from localStorage on mount
+  // Restore the last session after hydration (localStorage is client-only, so not in useState initialisers)
   useEffect(() => {
+    /* eslint-disable react-hooks/set-state-in-effect */
     const savedSession = localStorage.getItem("neuralflow_sessionId");
     const savedPhase = localStorage.getItem("neuralflow_currentPhase");
     if (savedSession) setSessionId(savedSession);
     if (savedPhase) setCurrentPhase(savedPhase);
+    /* eslint-enable react-hooks/set-state-in-effect */
   }, []);
 
   // Save state to localStorage when it changes
@@ -75,8 +114,12 @@ export default function HomePage() {
         const data = JSON.parse(event.data);
         if (data.type === "phase") {
           setCurrentPhase(data.content);
-          if (data.content === "Completed" || data.content === "Failed") {
+          if (TERMINAL.includes(data.content)) {
             setIsExecuting(false);
+            setIsStopping(false);
+          } else {
+            setLastActivePhase(data.content);
+            setIsExecuting(true);
           }
         } else if (data.type === "node_event") {
             setLogs(prev => [...prev, {
@@ -102,24 +145,67 @@ export default function HomePage() {
   }, [sessionId]);
 
   // React Query for Leaderboard
-  const { data: leaderboard = [] } = useQuery({
+  const { data: leaderboard = [] } = useQuery<LeaderboardModel[]>({
     queryKey: ['leaderboard', sessionId],
     queryFn: async () => {
       if (!sessionId) return [];
       const res = await fetch(`${API_BASE_URL}/api/v1/leaderboard/${sessionId}`);
       if (!res.ok) return [];
-      const data = await res.json();
-      return data.map((d: any, i: number) => ({
-        rank: i + 1,
-        name: d.model_name || "Unknown Model",
-        trial: `Trial 00${i+1}`,
-        score: (d.score || 0).toFixed(4),
-        rawScore: d.score || 0,
-        top: i === 0
-      }));
+      const data: LeaderboardRow[] = await res.json();
+      return data
+        .filter((d) => (d.status ?? "ok") === "ok" && d.score != null)
+        .map((d, i) => ({
+          rank: i + 1,
+          name: d.model_name || "Unknown Model",
+          score: Number(d.score).toFixed(4),
+          std: d.cv_std != null ? Number(d.cv_std).toFixed(4) : null,
+          metric: d.metric,
+          rawScore: Number(d.score),
+          top: i === 0,
+        }));
     },
     enabled: currentPhase === "Completed" && !!sessionId,
   });
+
+  // Holdout vs baseline, data-quality notes, tuning verdict
+  const { data: detail } = useQuery<ExperimentDetail | null>({
+    queryKey: ["detail", sessionId],
+    queryFn: async () => {
+      const res = await fetch(`${API_BASE_URL}/api/v1/experiments/${sessionId}`);
+      return res.ok ? res.json() : null;
+    },
+    enabled: currentPhase === "Completed" && !!sessionId,
+  });
+
+  // Pre-fill the prediction playground with a real row (minus the target)
+  useEffect(() => {
+    if (currentPhase !== "Completed" || !sessionId || !detail?.profile) return;
+    fetch(`${API_BASE_URL}/api/v1/dataset/preview/${sessionId}?rows=1`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!d?.rows?.length) return;
+        const row = { ...d.rows[0] };
+        if (detail.profile?.target) delete row[detail.profile.target];
+        setPredictInput(JSON.stringify(row, null, 2));
+      })
+      .catch(() => {});
+  }, [currentPhase, sessionId, detail]);
+
+  const handlePredict = async () => {
+    if (!sessionId) return;
+    try {
+      const row = JSON.parse(predictInput);
+      const res = await fetch(`${API_BASE_URL}/api/v1/predict/${sessionId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rows: [row] }),
+      });
+      const data = await res.json();
+      setPredictOutput(JSON.stringify(res.ok ? { prediction: data.predictions[0], probabilities: data.probabilities?.[0] } : data, null, 2));
+    } catch (e) {
+      setPredictOutput(`Invalid JSON: ${(e as Error).message}`);
+    }
+  };
 
   // React Query for Insights
   const { data: insights = [] } = useQuery({
@@ -128,8 +214,8 @@ export default function HomePage() {
       if (!sessionId) return [];
       const res = await fetch(`${API_BASE_URL}/api/v1/insights/${sessionId}`);
       if (!res.ok) return [];
-      const data = await res.json();
-      return data.map((d: any) => ({
+      const data: { label: string; width: string }[] = await res.json();
+      return data.map((d) => ({
         name: d.label,
         value: parseFloat(d.width.replace('%', ''))
       }));
@@ -155,23 +241,33 @@ export default function HomePage() {
     
     setIsExecuting(true);
     setLogs([{ time: new Date().toLocaleTimeString('en-US', { hour12: false }), type: "INFO", msg: `Initializing execution for goal: "${goal}"` }]);
-    setCurrentPhase("Ingestion");
-    
+    setCurrentPhase("Queued");
+    setLastActivePhase("Queued");
+    setPredictOutput(null);
+
     try {
       const res = await fetch(`${API_BASE_URL}/api/v1/orchestrate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ 
-          prompt: goal, 
-          target_metric: "accuracy",
+        body: JSON.stringify({
+          prompt: goal,
+          target_metric: metric || undefined,
+          target_column: targetColumn || undefined,
           session_id: fileSessionId || undefined
         })
       });
       const data = await res.json();
+      if (!res.ok) {
+        const detailMsg = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+        setLogs(prev => [...prev, { time: new Date().toLocaleTimeString('en-US', { hour12: false }), type: "FAILED", msg: detailMsg }]);
+        setIsExecuting(false);
+        setCurrentPhase("Failed");
+        return;
+      }
       if (data.session_id) {
         setSessionId(data.session_id);
       }
-    } catch (error) {
+    } catch {
       setLogs(prev => [...prev, { time: new Date().toLocaleTimeString('en-US', { hour12: false }), type: "FAILED", msg: "Failed to connect to orchestrator backend." }]);
       setIsExecuting(false);
       setCurrentPhase("Failed");
@@ -192,11 +288,13 @@ export default function HomePage() {
         method: "POST",
         body: formData,
       });
+      const data = await res.json();
       if (res.ok) {
         setFileSessionId(newSessionId);
         setUploadedFileName(file.name);
+        setUploadedColumns(data.columns || []);
       } else {
-        alert("Failed to upload dataset");
+        alert(`Upload rejected: ${data.detail ?? res.statusText}`);
       }
     } catch (error) {
       console.error(error);
@@ -206,18 +304,18 @@ export default function HomePage() {
     }
   };
 
-  const handlePreviewData = async (stage: "raw" | "clean") => {
+  const handlePreviewData = async () => {
     const sid = sessionId || fileSessionId;
     if (!sid) return;
-    
+
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/dataset/preview/${sid}?stage=${stage}`);
+      const res = await fetch(`${API_BASE_URL}/api/v1/dataset/preview/${sid}`);
       if (res.ok) {
         const data = await res.json();
         setPreviewData(data);
         setShowDataPreview(true);
       } else {
-        alert(`Failed to fetch ${stage} data preview. Data might not be ready yet.`);
+        alert("Dataset preview is not available yet.");
       }
     } catch (error) {
       console.error(error);
@@ -228,10 +326,12 @@ export default function HomePage() {
   const handleStop = async () => {
     if (!sessionId || !isExecuting) return;
     try {
+      // Cooperative cancel: the worker stops at the next model/trial boundary and
+      // emits a "Cancelled" phase on the stream, which ends execution in the UI.
+      setIsStopping(true);
       await fetch(`${API_BASE_URL}/api/v1/stop/${sessionId}`, { method: "POST" });
-      setIsExecuting(false);
-      setCurrentPhase("Failed");
     } catch (e) {
+      setIsStopping(false);
       console.error("Failed to stop execution", e);
     }
   };
@@ -316,6 +416,28 @@ export default function HomePage() {
                 </div>
               </div>
               
+              <div className="mt-5 flex flex-wrap items-center gap-3 justify-center text-[13px] font-medium">
+                <select
+                  value={metric}
+                  onChange={(e) => setMetric(e.target.value)}
+                  aria-label="Metric to optimise"
+                  className="bg-white/60 backdrop-blur-md border border-[var(--color-outline-variant)]/50 px-4 py-2 rounded-full text-[var(--color-on-surface)] focus:outline-none focus:border-[var(--color-primary)]"
+                >
+                  {METRICS.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+                </select>
+                {uploadedColumns.length > 0 && (
+                  <select
+                    value={targetColumn}
+                    onChange={(e) => setTargetColumn(e.target.value)}
+                    aria-label="Target column"
+                    className="bg-white/60 backdrop-blur-md border border-[var(--color-outline-variant)]/50 px-4 py-2 rounded-full text-[var(--color-on-surface)] focus:outline-none focus:border-[var(--color-primary)]"
+                  >
+                    <option value="">Target: infer from goal</option>
+                    {uploadedColumns.map((c) => <option key={c} value={c}>Target: {c}</option>)}
+                  </select>
+                )}
+              </div>
+
               {uploadedFileName && (
                 <div className="mt-6 flex items-center gap-2 justify-center">
                   <div className="flex items-center gap-3 bg-white/60 backdrop-blur-md border border-[var(--color-outline-variant)]/50 px-4 py-1.5 rounded-full text-[13px] font-medium text-[var(--color-on-surface)] shadow-sm">
@@ -323,7 +445,7 @@ export default function HomePage() {
                     <span className="truncate max-w-[200px]">{uploadedFileName}</span>
                     <div className="w-px h-3 bg-[var(--color-outline-variant)] mx-1"></div>
                     <button 
-                      onClick={() => handlePreviewData("raw")} 
+                      onClick={() => handlePreviewData()}
                       className="text-[var(--color-on-background)] hover:text-[var(--color-primary)] flex items-center gap-1 font-semibold transition-colors"
                     >
                       <span className="material-symbols-outlined text-[14px]">visibility</span>
@@ -360,9 +482,10 @@ export default function HomePage() {
                     whileHover={{ scale: 1.05, backgroundColor: "var(--color-error)" }}
                     whileTap={{ scale: 0.95 }}
                     onClick={handleStop}
-                    className="bg-[var(--color-error)]/90 backdrop-blur text-white px-6 h-12 rounded-full text-[14px] font-bold shadow-[0_4px_12px_rgba(186,26,26,0.3)] transition-all duration-300 flex items-center gap-2"
+                    disabled={isStopping}
+                    className="bg-[var(--color-error)]/90 backdrop-blur text-white px-6 h-12 rounded-full text-[14px] font-bold shadow-[0_4px_12px_rgba(186,26,26,0.3)] transition-all duration-300 flex items-center gap-2 disabled:opacity-60"
                   >
-                    Stop Execution
+                    {isStopping ? "Stopping..." : "Stop Execution"}
                     <span className="material-symbols-outlined icon-fill text-[20px]">stop_circle</span>
                   </motion.button>
                  )}
@@ -384,7 +507,7 @@ export default function HomePage() {
                           <span className="relative inline-flex rounded-full h-2 w-2 bg-[var(--color-primary)]"></span>
                         </span>
                       )}
-                      {currentPhase === "Completed" ? "Completed" : currentPhase === "Failed" ? "Failed" : isExecuting ? "Running" : "Idle"}
+                      {TERMINAL.includes(currentPhase) ? currentPhase : isExecuting ? "Running" : "Idle"}
                     </div>
                   </div>
 
@@ -396,27 +519,27 @@ export default function HomePage() {
                     <motion.div 
                       className="absolute left-[38px] top-8 w-[3px] bg-gradient-to-b from-[var(--color-primary)] to-[var(--color-primary-fixed-dim)] -translate-x-1/2 z-0 rounded-full shadow-[0_0_12px_rgba(212,175,55,0.6)] origin-top"
                       initial={{ height: 0 }}
-                      animate={{ height: `${Math.max(0, (PHASES.indexOf(currentPhase) - 1) * (100 / 6))}%` }}
+                      animate={{ height: `${Math.max(0, (PHASES.indexOf(TERMINAL.includes(currentPhase) && currentPhase !== "Completed" ? lastActivePhase : currentPhase) - 1) * (100 / 5))}%` }}
                       transition={{ duration: 0.8, ease: "easeInOut" }}
                     />
 
                     {/* Nodes */}
                     <div className="flex flex-col justify-between h-full w-full relative z-10 gap-8">
                       {[
-                        { icon: "database", label: "Ingestion", desc: "Loading & parsing" },
-                        { icon: "transform", label: "Cleaning", desc: "Imputing & filtering" },
-                        { icon: "analytics", label: "Feature Eng.", desc: "Creating new signals" },
-                        { icon: "psychology", label: "Training", desc: "Fitting candidate models" },
-                        { icon: "tune", label: "Tuning", desc: "Optimizing hyperparameters" },
-                        { icon: "insights", label: "Evaluation", desc: "Calculating metrics" },
-                        { icon: "rocket_launch", label: "Deployment", desc: "Exporting final pipeline" },
+                        { icon: "database", label: "Ingestion", desc: "Upload or LLM-generated data" },
+                        { icon: "fact_check", label: "Profiling", desc: "Target, types, leakage checks" },
+                        { icon: "psychology", label: "Training", desc: "K-fold CV across 10 model families" },
+                        { icon: "tune", label: "Tuning", desc: "Optuna TPE with pruning" },
+                        { icon: "insights", label: "Evaluation", desc: "Holdout vs. baseline" },
+                        { icon: "description", label: "Reporting", desc: "Model card & summary" },
                       ].map((node, i) => {
+                        const halted = currentPhase === "Failed" || currentPhase === "Cancelled";
                         const phaseIndex = PHASES.indexOf(node.label);
-                        const currentPhaseIndex = PHASES.indexOf(currentPhase);
+                        const currentPhaseIndex = PHASES.indexOf(halted ? lastActivePhase : currentPhase);
                         const isCompleted = currentPhaseIndex > phaseIndex || currentPhase === "Completed";
-                        const isActive = currentPhaseIndex === phaseIndex && currentPhase !== "Completed" && currentPhase !== "Failed";
+                        const isActive = currentPhaseIndex === phaseIndex && !TERMINAL.includes(currentPhase);
                         const isPending = currentPhaseIndex < phaseIndex;
-                        const isFailed = currentPhase === "Failed" && currentPhaseIndex === phaseIndex;
+                        const isFailed = halted && currentPhaseIndex === phaseIndex;
 
                         return (
                           <div key={i} className={`flex items-center gap-5 ${isPending ? "opacity-40 grayscale" : "opacity-100"} transition-all duration-500`}>
@@ -517,6 +640,33 @@ export default function HomePage() {
                    transition={{ duration: 0.8, delay: 0.2, type: "spring", damping: 25 }}
                    className="flex flex-col gap-6 mt-4 pb-12 shrink-0"
                  >
+                    {/* Honest results: CV vs untouched holdout vs naive baseline */}
+                    {detail?.experiment && (
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                        {[
+                          { label: "Selected model", value: detail.experiment.best_model, sub: `${detail.experiment.task_type} on '${detail.experiment.target_column ?? "-"}'` },
+                          { label: `CV ${detail.experiment.metric}`, value: detail.experiment.score?.toFixed(4), sub: detail.tuning?.n_trials ? `${detail.tuning.n_trials} Optuna trials, ${detail.tuning.n_pruned} pruned, ${detail.tuning.improved ? "tuned params kept" : "defaults kept"}` : "k-fold cross-validation" },
+                          { label: `Holdout ${detail.holdout?.baseline?.metric ?? detail.experiment.metric}`, value: detail.experiment.holdout_score?.toFixed(4), sub: "rows never seen in selection or tuning" },
+                          { label: "Naive baseline", value: detail.holdout?.baseline?.dummy?.toFixed(4) ?? "-", sub: `${detail.experiment.n_rows?.toLocaleString()} rows in ${Math.round(detail.experiment.duration_s ?? 0)}s` },
+                        ].map((card) => (
+                          <div key={card.label} className="bg-white/60 backdrop-blur-xl rounded-[24px] p-5 border border-white shadow-[0_8px_32px_rgba(0,0,0,0.03)]">
+                            <div className="text-[11px] uppercase tracking-[0.08em] text-[var(--color-outline)] font-bold">{card.label}</div>
+                            <div className="text-[24px] font-semibold text-[var(--color-on-background)] mt-1 truncate">{card.value ?? "-"}</div>
+                            <div className="text-[12px] text-[var(--color-outline)] font-medium mt-1">{card.sub}</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {detail?.profile && (Object.keys(detail.profile.dropped).length > 0 || detail.profile.warnings.length > 0) && (
+                      <div className="bg-[#fff8e1]/80 backdrop-blur-xl rounded-[24px] p-5 border border-[#ffe082] text-[13px] text-[#5d4037] font-medium">
+                        <div className="font-bold mb-2 flex items-center gap-2"><span className="material-symbols-outlined text-[18px]">policy</span>Data checks</div>
+                        <ul className="list-disc pl-5 space-y-1">
+                          {Object.entries(detail.profile.dropped).map(([col, why]) => <li key={col}>Dropped <code>{col}</code>: {why}</li>)}
+                          {detail.profile.warnings.map((w) => <li key={w}>{w}</li>)}
+                        </ul>
+                      </div>
+                    )}
+
                     {/* Hero-Level Architect Recommendation */}
                     {recommendation && (
                       <div className="bg-white/50 backdrop-blur-2xl rounded-[32px] shadow-[0_16px_40px_rgba(0,0,0,0.04)] p-8 md:p-10 border border-white relative overflow-hidden group">
@@ -553,12 +703,17 @@ export default function HomePage() {
                           ) : (
                             <ResponsiveContainer width="100%" height={280}>
                               <BarChart data={leaderboard.slice(0, 5)} layout="vertical" margin={{ top: 5, right: 30, left: 60, bottom: 5 }}>
-                                <XAxis type="number" domain={[0, 1]} tick={{ fill: 'var(--color-outline)', fontWeight: 600, fontSize: 12 }} axisLine={{ stroke: 'var(--color-outline-variant)' }} tickLine={false} />
+                                <XAxis type="number" domain={["auto", "auto"]} tick={{ fill: 'var(--color-outline)', fontWeight: 600, fontSize: 12 }} axisLine={{ stroke: 'var(--color-outline-variant)' }} tickLine={false} />
                                 <YAxis type="category" dataKey="name" width={140} tick={{ fill: 'var(--color-on-surface)', fontSize: 13, fontWeight: 600 }} axisLine={false} tickLine={false} />
-                                <Tooltip cursor={{fill: 'rgba(0,0,0,0.03)'}} contentStyle={{ backgroundColor: 'var(--color-inverse-surface)', border: 'none', borderRadius: '16px', color: 'var(--color-inverse-on-surface)', boxShadow: '0 8px 32px rgba(0,0,0,0.15)', fontWeight: 600 }} itemStyle={{ color: 'var(--color-primary)' }} />
+                                <Tooltip
+                                  cursor={{fill: 'rgba(0,0,0,0.03)'}}
+                                  formatter={(_v, _n, item) => { const p = item.payload as LeaderboardModel; return [`${p.score} ± ${p.std ?? "?"}`, `CV ${p.metric ?? "score"}`]; }}
+                                  contentStyle={{ backgroundColor: 'var(--color-inverse-surface)', border: 'none', borderRadius: '16px', color: 'var(--color-inverse-on-surface)', boxShadow: '0 8px 32px rgba(0,0,0,0.15)', fontWeight: 600 }}
+                                  itemStyle={{ color: 'var(--color-primary)' }}
+                                />
                                 <Bar dataKey="rawScore" radius={[0, 6, 6, 0]} barSize={24}>
                                   {
-                                    leaderboard.slice(0, 5).map((entry: any, index: number) => (
+                                    leaderboard.slice(0, 5).map((_entry, index) => (
                                       <Cell key={`cell-${index}`} fill={index === 0 ? 'var(--color-primary)' : 'var(--color-secondary-container)'} />
                                     ))
                                   }
@@ -576,7 +731,7 @@ export default function HomePage() {
                           <div className="w-10 h-10 rounded-xl bg-[#e3f2fd] flex items-center justify-center text-[var(--color-tertiary)]">
                             <span className="material-symbols-outlined text-[20px]">waterfall_chart</span>
                           </div>
-                          Key Drivers (SHAP Values)
+                          Key Drivers (permutation importance, holdout)
                         </h3>
                         <div className="flex-grow z-10 w-full mt-auto">
                           {insights.length === 0 ? (
@@ -597,6 +752,31 @@ export default function HomePage() {
                       </div>
                     </div>
 
+                    {/* Prediction playground: the saved artifact is the full preprocessing + model pipeline */}
+                    {sessionId && predictInput && (
+                      <div className="bg-white/50 backdrop-blur-xl rounded-[32px] shadow-[0_8px_32px_rgba(0,0,0,0.03)] p-8 border border-white">
+                        <h3 className="text-[17px] font-bold text-[var(--color-on-background)] mb-1 flex items-center gap-3">
+                          <span className="material-symbols-outlined text-[20px] text-[var(--color-primary)]">play_circle</span>
+                          Try the model
+                        </h3>
+                        <p className="text-[13px] text-[var(--color-outline)] font-medium mb-4">
+                          Edit a raw row and score it live via <code>POST /api/v1/predict/{sessionId.slice(0, 8)}…</code>. Missing fields and unseen categories are handled by the pipeline.
+                        </p>
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                          <textarea
+                            value={predictInput}
+                            onChange={(e) => setPredictInput(e.target.value)}
+                            spellCheck={false}
+                            className="font-mono text-[13px] h-56 p-4 rounded-2xl bg-[#0d0e12] text-white/90 border border-white/10 focus:outline-none"
+                          />
+                          <div className="flex flex-col gap-3">
+                            <button onClick={handlePredict} className="bg-black text-white px-6 py-3 rounded-full text-[14px] font-bold self-start">Predict</button>
+                            <pre className="font-mono text-[13px] flex-1 p-4 rounded-2xl bg-[var(--color-surface-container)] overflow-auto">{predictOutput ?? "// prediction appears here"}</pre>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
                     {/* Download Actions Horizontal Bar */}
                     {sessionId && (
                       <div className="bg-gradient-to-r from-[var(--color-surface-container)]/80 to-[var(--color-surface-container-low)]/90 backdrop-blur-xl rounded-[32px] shadow-[0_8px_32px_rgba(0,0,0,0.04)] p-6 border border-white shrink-0 flex items-center justify-between mt-4">
@@ -613,7 +793,7 @@ export default function HomePage() {
                           <motion.button 
                             whileHover={{ scale: 1.05 }}
                             whileTap={{ scale: 0.95 }}
-                            onClick={() => handlePreviewData("clean")}
+                            onClick={() => handlePreviewData()}
                             className="bg-white hover:bg-gray-50 border border-[var(--color-outline-variant)] text-[var(--color-on-surface)] px-6 py-3.5 rounded-full text-[14px] font-bold transition-colors shadow-sm flex items-center gap-2"
                           >
                             <span className="material-symbols-outlined text-[18px] text-[var(--color-primary)]">visibility</span>
@@ -622,12 +802,12 @@ export default function HomePage() {
                           <motion.a 
                             whileHover={{ scale: 1.05 }}
                             whileTap={{ scale: 0.95 }}
-                            href={`${API_BASE_URL}/api/v1/download/dataset/${sessionId}`}
+                            href={`${API_BASE_URL}/api/v1/download/artifacts/${sessionId}`}
                             download
                             className="bg-white hover:bg-gray-50 border border-[var(--color-outline-variant)] text-[var(--color-on-surface)] px-6 py-3.5 rounded-full text-[14px] font-bold transition-colors shadow-sm flex items-center gap-2"
                           >
-                            <span className="material-symbols-outlined text-[18px]">table_chart</span>
-                            Download Data
+                            <span className="material-symbols-outlined text-[18px]">folder_zip</span>
+                            Model card & reports
                           </motion.a>
                           <motion.a 
                             whileHover={{ scale: 1.05, boxShadow: "0 8px 24px rgba(0,0,0,0.15)" }}
